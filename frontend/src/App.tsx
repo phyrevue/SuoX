@@ -1,0 +1,1290 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Command,
+  FileCode2,
+  GitCompare,
+  KeyRound,
+  Link,
+  Moon,
+  Server,
+  Settings,
+  Shield,
+  Sun,
+  X,
+} from 'lucide-react';
+import { api } from './api/bridge';
+import { COMPLETED_STATES, STOPPED_STATES } from './constants/states';
+import { FILE_ROW_HEIGHT } from './constants/ui';
+import { transferStore } from './state/transferStore';
+import type {
+  ConflictPolicy,
+  EditSessionInfo,
+  EditorCandidate,
+  Entry,
+  HostKeyError,
+  PaneTab,
+  RouteMode,
+  Site,
+  SortKey,
+  TableColumnConfig,
+  TaskKind,
+  ThemeName,
+} from './types/models';
+import { FilePane, type DragPayload, type PaneHandlers } from './components/FilePane';
+import { TransferDrawer, type TaskActions } from './components/TransferDrawer';
+import {
+  DEFAULT_FONT_SIZE,
+  MAX_FONT_SIZE,
+  MIN_FONT_SIZE,
+  SettingsPopover,
+} from './components/SettingsPopover';
+import { SiteManagerModal } from './components/SiteManagerModal';
+import { SyncDiffModal } from './components/SyncDiffModal';
+import { TooltipLayer } from './components/TooltipLayer';
+import { OpenWithDialog } from './components/OpenWithDialog';
+import {
+  CommandPalette,
+  ConfirmDeleteDialog,
+  HostKeyDialog,
+  InputDialog,
+  VaultUnlockModal,
+} from './components/Dialogs';
+import { getVisibleSortedEntries, hasFileExtension, isSingleName, joinPath, parentDir } from './utils/format';
+import { loadColumnConfig, saveColumnConfig } from './utils/columns';
+import { createLatestRequests } from './utils/latestRequest';
+import { useI18n } from './i18n';
+
+let tabCounter = 1;
+function makeLocalTab(homeDir: string): PaneTab {
+  const initial = homeDir || '/';
+  return {
+    id: `tab-${tabCounter++}`,
+    title: 'Local',
+    endpointId: 'local',
+    path: initial,
+    history: [initial],
+    historyIndex: 0,
+    entries: [],
+    loading: false,
+    showHidden: false,
+    filter: '',
+    sortBy: 'name',
+    sortAsc: true,
+    selectedPaths: [],
+    focusedIndex: -1,
+  };
+}
+
+export const App: React.FC = () => {
+  const [directoryRequests] = useState(createLatestRequests);
+  const [uiRequests] = useState(createLatestRequests);
+  const { locale, setLocale, t } = useI18n();
+
+  const [homeDir, setHomeDir] = useState('/');
+  const [activeSide, setActiveSide] = useState<'left' | 'right'>('left');
+  const [leftTabs, setLeftTabs] = useState<PaneTab[]>(() => [makeLocalTab('/')]);
+  const [rightTabs, setRightTabs] = useState<PaneTab[]>(() => [makeLocalTab('/')]);
+  const [leftActiveId, setLeftActiveId] = useState<string>(() => leftTabs[0].id);
+  const [rightActiveId, setRightActiveId] = useState<string>(() => rightTabs[0].id);
+  const [splitPct, setSplitPct] = useState(50);
+
+  const [sites, setSites] = useState<Site[]>([]);
+  const [conflictPolicy, setConflictPolicy] = useState<ConflictPolicy>(() => {
+    const saved = localStorage.getItem('tuu-sftp-conflict-policy') as ConflictPolicy | null;
+    if (saved && ['resume', 'overwrite', 'skip', 'rename'].includes(saved)) return saved;
+    return 'resume';
+  });
+
+  const [showSiteManager, setShowSiteManager] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
+  const [showSyncDiff, setShowSyncDiff] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const settingsBtnRef = useRef<HTMLButtonElement>(null);
+  const [syncBrowsing, setSyncBrowsing] = useState(false);
+  const [vimMode, setVimMode] = useState(() => localStorage.getItem('tuu-sftp-vim-mode') === '1');
+  const [fontSize, setFontSize] = useState<number>(() => {
+    const raw = Number(localStorage.getItem('tuu-sftp-font-size'));
+    if (Number.isFinite(raw) && raw >= MIN_FONT_SIZE && raw <= MAX_FONT_SIZE) return Math.round(raw);
+    return DEFAULT_FONT_SIZE;
+  });
+  const [editorCmd, setEditorCmd] = useState<string>(() => localStorage.getItem('tuu-sftp-editor-cmd') ?? '');
+  const [noExtEditorCmd, setNoExtEditorCmd] = useState<string>(
+    () => localStorage.getItem('tuu-sftp-noext-editor-cmd') ?? '',
+  );
+  const [detectedEditors, setDetectedEditors] = useState<EditorCandidate[]>([]);
+  const [columnConfig, setColumnConfig] = useState<TableColumnConfig>(() => loadColumnConfig());
+  const [theme, setTheme] = useState<ThemeName>(() => {
+    const saved = localStorage.getItem('tuu-sftp-theme') as ThemeName | null;
+    if (saved && ['dark', 'light', 'catppuccin', 'nord'].includes(saved)) return saved;
+    return 'dark';
+  });
+
+  const [editSessions, setEditSessions] = useState<EditSessionInfo[]>([]);
+  const [vaultPrompt, setVaultPrompt] = useState<{ hasFile: boolean } | null>(null);
+  const [hostKeyPrompt, setHostKeyPrompt] = useState<{
+    error: HostKeyError;
+    site: Site;
+    side: 'left' | 'right';
+  } | null>(null);
+
+  // Themed modal dialogs (replaces native browser prompt/confirm).
+  const [mkdirModal, setMkdirModal] = useState<{ side: 'left' | 'right'; tab: PaneTab } | null>(null);
+  const [newFileModal, setNewFileModal] = useState<{ side: 'left' | 'right'; tab: PaneTab } | null>(null);
+  const [renameModal, setRenameModal] = useState<{ side: 'left' | 'right'; tab: PaneTab; entry: Entry } | null>(null);
+  const [deleteModal, setDeleteModal] = useState<{ side: 'left' | 'right'; tab: PaneTab; entries: Entry[] } | null>(null);
+  const [openWithModal, setOpenWithModal] = useState<{
+    tab: PaneTab;
+    entry: Entry;
+    isNoExtension: boolean;
+  } | null>(null);
+
+  const [predictedDrop, setPredictedDrop] = useState<{ side: 'left' | 'right'; route: RouteMode } | null>(null);
+  const [toast, setToast] = useState<string>('');
+  const [focusPathSignal, setFocusPathSignal] = useState(0);
+  const [focusFilterSignal, setFocusFilterSignal] = useState(0);
+
+  // Keep refs to the latest values so callbacks stay referentially stable and
+  // memoized panes only re-render when their own data changes.
+  const rowHeight = Math.max(FILE_ROW_HEIGHT, Math.round(fontSize * 2));
+
+  const tabsRef = useRef({ leftTabs, rightTabs, leftActiveId, rightActiveId });
+  tabsRef.current = { leftTabs, rightTabs, leftActiveId, rightActiveId };
+  const uiRef = useRef({ syncBrowsing, conflictPolicy, editorCmd, noExtEditorCmd, homeDir, t });
+  uiRef.current = { syncBrowsing, conflictPolicy, editorCmd, noExtEditorCmd, homeDir, t };
+
+  // Apply theme attribute & Tailwind `dark` class cleanly for Light/Dark modes.
+  useEffect(() => {
+    localStorage.setItem('tuu-sftp-theme', theme);
+    document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.classList.toggle('dark', theme !== 'light');
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem('tuu-sftp-conflict-policy', conflictPolicy);
+  }, [conflictPolicy]);
+
+  useEffect(() => {
+    localStorage.setItem('tuu-sftp-vim-mode', vimMode ? '1' : '0');
+  }, [vimMode]);
+
+  useEffect(() => {
+    localStorage.setItem('tuu-sftp-font-size', String(fontSize));
+  }, [fontSize]);
+
+  useEffect(() => {
+    localStorage.setItem('tuu-sftp-editor-cmd', editorCmd);
+  }, [editorCmd]);
+
+  useEffect(() => {
+    localStorage.setItem('tuu-sftp-noext-editor-cmd', noExtEditorCmd);
+  }, [noExtEditorCmd]);
+
+  useEffect(() => {
+    saveColumnConfig(columnConfig);
+  }, [columnConfig]);
+
+  const toastTimer = useRef<number | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => {
+      toastTimer.current = null;
+      setToast((cur) => (cur === msg ? '' : cur));
+    }, 4200);
+  }, []);
+
+  useEffect(() => () => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+  }, []);
+
+  const updateTab = useCallback(
+    (side: 'left' | 'right', tabId: string, updater: (cur: PaneTab) => PaneTab) => {
+      const setter = side === 'left' ? setLeftTabs : setRightTabs;
+      setter((prev) => prev.map((x) => (x.id === tabId ? updater(x) : x)));
+    },
+    [],
+  );
+
+  const loadDirectory = useCallback(
+    async (
+      side: 'left' | 'right',
+      tabId: string,
+      endpointId: string,
+      dirPath: string,
+      recordHistory = true,
+    ): Promise<'loaded' | 'failed' | 'stale'> => {
+      const isLatest = directoryRequests.start(tabId);
+      updateTab(side, tabId, (cur) => {
+        let history = cur.history;
+        let historyIndex = cur.historyIndex;
+        if (recordHistory && cur.path !== dirPath) {
+          history = [...cur.history.slice(0, cur.historyIndex + 1), dirPath];
+          historyIndex = history.length - 1;
+        }
+        return {
+          ...cur,
+          path: dirPath,
+          history,
+          historyIndex,
+          entries: cur.path === dirPath ? cur.entries : [],
+          selectedPaths: cur.path === dirPath ? cur.selectedPaths : [],
+          focusedIndex: cur.path === dirPath ? cur.focusedIndex : -1,
+          loading: true,
+          error: undefined,
+        };
+      });
+      try {
+        const entries = await api.listDir(endpointId, dirPath);
+        if (!isLatest()) return 'stale';
+        updateTab(side, tabId, (cur) => {
+          if (!isLatest()) return cur;
+          const list = entries ?? [];
+          // A same-directory refresh keeps the user's selection for paths that still exist.
+          const sameDir = cur.path === dirPath;
+          const present = new Set(list.map((e) => e.path));
+          return {
+            ...cur,
+            path: dirPath,
+            entries: list,
+            loading: false,
+            selectedPaths: sameDir ? cur.selectedPaths.filter((p) => present.has(p)) : [],
+            focusedIndex: sameDir ? Math.min(cur.focusedIndex, list.length - 1) : -1,
+          };
+        });
+        return 'loaded';
+      } catch (err) {
+        if (!isLatest()) return 'stale';
+        updateTab(side, tabId, (cur) => isLatest() ? ({
+          ...cur,
+          loading: false,
+          error: String(err),
+        }) : cur);
+        return 'failed';
+      }
+    },
+    [directoryRequests, updateTab],
+  );
+
+  const getActiveTab = useCallback((side: 'left' | 'right'): PaneTab | undefined => {
+    const { leftTabs: lt, rightTabs: rt, leftActiveId: la, rightActiveId: ra } = tabsRef.current;
+    const list = side === 'left' ? lt : rt;
+    const aid = side === 'left' ? la : ra;
+    return list.find((x) => x.id === aid) ?? list[0];
+  }, []);
+
+  const refreshActivePanes = useCallback(() => {
+    const lt = getActiveTab('left');
+    const rt = getActiveTab('right');
+    if (lt) loadDirectory('left', lt.id, lt.endpointId, lt.path, false);
+    if (rt) loadDirectory('right', rt.id, rt.endpointId, rt.path, false);
+  }, [getActiveTab, loadDirectory]);
+
+  const refreshAfterFileOperation = useCallback(
+    (side: 'left' | 'right', previous: PaneTab) => {
+      const tabs = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
+      const tab = tabs.find((candidate) => candidate.id === previous.id);
+      if (tab?.endpointId === previous.endpointId && tab.path === previous.path) {
+        void loadDirectory(side, tab.id, tab.endpointId, tab.path, false);
+      }
+    },
+    [loadDirectory],
+  );
+
+  // Xftp-style Synchronized Browsing: navigating into a child dir or up to parent mirrors in the opposite pane.
+  const navigateWithSync = useCallback(
+    async (side: 'left' | 'right', tabId: string, newPath: string) => {
+      const curList = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
+      const curTab = curList.find((x) => x.id === tabId);
+      if (!curTab) return;
+      const oldPath = curTab.path;
+      const oppSide = side === 'left' ? 'right' : 'left';
+      const oppTab = getActiveTab(oppSide);
+      const ok = await loadDirectory(side, tabId, curTab.endpointId, newPath, true);
+      if (ok !== 'loaded' || !uiRef.current.syncBrowsing || !oppTab) return;
+      const latest = tabsRef.current;
+      const oppositeTabs = oppSide === 'left' ? latest.leftTabs : latest.rightTabs;
+      const oppositeId = oppSide === 'left' ? latest.leftActiveId : latest.rightActiveId;
+      if (oppositeId !== oppTab.id || !oppositeTabs.some((tab) => tab.id === oppositeId && tab.path === oppTab.path)) return;
+
+      let oppNextPath: string | null = null;
+      if (newPath === parentDir(oldPath) && oldPath !== '/') {
+        oppNextPath = parentDir(oppTab.path);
+      } else if (parentDir(newPath) === oldPath) {
+        const childName = newPath.replace(/\/+$/, '').split('/').pop() || '';
+        if (childName) {
+          oppNextPath = joinPath(oppTab.path, childName);
+        }
+      }
+      if (oppNextPath && oppNextPath !== oppTab.path) {
+        const oppOk = await loadDirectory(oppSide, oppTab.id, oppTab.endpointId, oppNextPath, true);
+        if (oppOk === 'failed') {
+          showToast(uiRef.current.t('toastSyncBrowseMiss', { dir: oppNextPath }));
+        }
+      }
+    },
+    [getActiveTab, loadDirectory, showToast],
+  );
+
+  const handleHistoryMove = useCallback(
+    (side: 'left' | 'right', tabId: string, delta: number) => {
+      const list = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
+      const tab = list.find((x) => x.id === tabId);
+      if (!tab) return;
+      const nextIdx = tab.historyIndex + delta;
+      if (nextIdx < 0 || nextIdx >= tab.history.length) return;
+      const targetPath = tab.history[nextIdx];
+      updateTab(side, tabId, (cur) => ({ ...cur, historyIndex: nextIdx }));
+      void loadDirectory(side, tabId, tab.endpointId, targetPath, false);
+    },
+    [loadDirectory, updateTab],
+  );
+
+  const refreshEditSessions = useCallback(async () => {
+    const isLatest = uiRequests.start('editSessions');
+    try {
+      const list = await api.listEditSessions();
+      if (isLatest()) setEditSessions(list ?? []);
+    } catch {
+      // Ignore refresh failure if backend is closing.
+    }
+  }, [uiRequests]);
+
+  const runTaskAction = useCallback(
+    async (action: () => Promise<void>) => {
+      try {
+        await action();
+        void transferStore.refresh();
+      } catch (err) {
+        showToast(uiRef.current.t('toastTaskActionFailed', { err: String(err) }));
+      }
+    },
+    [showToast],
+  );
+
+  // Initial bootstrap and runtime event subscriptions.
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const info = await api.getBootstrapInfo();
+        if (!mounted) return;
+        const h = info.homeDir || '/';
+        setHomeDir(h);
+        setSites(info.sites ?? []);
+        transferStore.setTasks(info.tasks ?? []);
+        if (info.vaultMode === 'local_vault' && !info.vaultUnlocked) {
+          setVaultPrompt({ hasFile: info.hasVaultFile });
+        }
+        if (info.initError) {
+          showToast(uiRef.current.t('toastInitError', { err: info.initError }));
+        }
+        const firstLeft = tabsRef.current.leftTabs[0].id;
+        const firstRight = tabsRef.current.rightTabs[0].id;
+        updateTab('left', firstLeft, (cur) => ({ ...cur, path: h, history: [h], historyIndex: 0 }));
+        updateTab('right', firstRight, (cur) => ({ ...cur, path: h, history: [h], historyIndex: 0 }));
+        void loadDirectory('left', firstLeft, 'local', h, false);
+        void loadDirectory('right', firstRight, 'local', h, false);
+        try {
+          const editors = await api.detectEditors();
+          if (mounted) setDetectedEditors(editors ?? []);
+        } catch {
+          // Ignore editor detection failure.
+        }
+      } catch (err) {
+        showToast(String(err));
+      }
+    })();
+
+    const unsub = api.onTransferProgress((ev) => {
+      transferStore.applyProgress(ev);
+      if (STOPPED_STATES.has(ev.state)) {
+        void transferStore.refresh();
+      }
+      // Refresh both panes precisely when a transfer actually finishes committing.
+      if (COMPLETED_STATES.has(ev.state)) {
+        refreshActivePanes();
+      }
+    });
+
+    const unsubEdit = api.onEditEvent((ev) => {
+      if (ev.message) {
+        showToast(ev.message);
+      }
+      void refreshEditSessions();
+    });
+
+    const unsubReconn = api.onSiteReconnected((ev) => {
+      showToast(
+        ev.resumed > 0
+          ? uiRef.current.t('toastReconnectedResumed', { site: ev.siteID, count: ev.resumed })
+          : uiRef.current.t('toastReconnected', { site: ev.siteID }),
+      );
+      void transferStore.refresh();
+    });
+
+    return () => {
+      mounted = false;
+      unsub();
+      unsubEdit();
+      unsubReconn();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const connectSiteInSide = useCallback(
+    async (site: Site, side: 'left' | 'right') => {
+      const translate = uiRef.current.t;
+      showToast(translate('toastConnecting', { name: site.name, host: site.host }));
+      try {
+        const res = await api.connectSite(site.id, '');
+        if (res.hostKeyPrompt) {
+          setHostKeyPrompt({ error: res.hostKeyPrompt, site, side });
+          return;
+        }
+        if (!res.connected || !res.endpointId) {
+          showToast(translate('toastConnectFailed', { err: res.error || 'unknown error' }));
+          return;
+        }
+        const initDir = res.initialDir || '/';
+        const newTab: PaneTab = {
+          id: `tab-${tabCounter++}`,
+          title: site.name,
+          endpointId: res.endpointId,
+          siteId: site.id,
+          path: initDir,
+          history: [initDir],
+          historyIndex: 0,
+          entries: [],
+          loading: true,
+          showHidden: false,
+          filter: '',
+          sortBy: 'name',
+          sortAsc: true,
+          selectedPaths: [],
+          focusedIndex: -1,
+        };
+        if (side === 'left') {
+          setLeftTabs((prev) => [...prev, newTab]);
+          setLeftActiveId(newTab.id);
+        } else {
+          setRightTabs((prev) => [...prev, newTab]);
+          setRightActiveId(newTab.id);
+        }
+        const capNote = res.execSupported
+          ? translate('toastConnectedExec', { tool: res.remoteHashCmd || 'none' })
+          : translate('toastConnectedSftpOnly');
+        showToast(translate('toastConnected', { name: site.name }) + capNote);
+        void loadDirectory(side, newTab.id, newTab.endpointId, newTab.path, false);
+      } catch (err) {
+        showToast(translate('toastConnectFailed', { err: String(err) }));
+      }
+    },
+    [loadDirectory, showToast],
+  );
+
+  const handleTransferPaths = useCallback(
+    async (srcEndpoint: string, paths: string[], dstEndpoint: string, dstDir: string, kind: TaskKind) => {
+      setPredictedDrop(null);
+      for (const p of paths) {
+        try {
+          const task = await api.enqueueTransfer({
+            kind,
+            srcEndpoint,
+            dstEndpoint,
+            srcPath: p,
+            dstDir,
+            conflictPolicy: uiRef.current.conflictPolicy,
+          });
+          transferStore.prepend(task);
+        } catch (err) {
+          showToast(uiRef.current.t('toastEnqueueFailed', { err: String(err) }));
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const launchFileEditor = useCallback(
+    async (tab: PaneTab, entry: Entry, command: string) => {
+      if (entry.isDir) return;
+      const translate = uiRef.current.t;
+      try {
+        await api.openRemoteEdit(tab.endpointId, entry.path, command);
+        await refreshEditSessions();
+        showToast(
+          tab.endpointId === 'local'
+            ? translate('toastEditOpenedLocal', { name: entry.name })
+            : translate('toastEditOpenedRemote', { name: entry.name }),
+        );
+      } catch (err) {
+        showToast(translate('toastEditFailed', { err: String(err) }));
+      }
+    },
+    [refreshEditSessions, showToast],
+  );
+
+  const handleEditFile = useCallback(
+    async (tab: PaneTab, entry: Entry) => {
+      if (entry.isDir) return;
+      const noExt = !hasFileExtension(entry.name);
+      if (noExt) {
+        const remembered = uiRef.current.noExtEditorCmd.trim();
+        if (!remembered) {
+          setOpenWithModal({ tab, entry, isNoExtension: true });
+          return;
+        }
+        await launchFileEditor(tab, entry, remembered);
+        return;
+      }
+      await launchFileEditor(tab, entry, uiRef.current.editorCmd);
+    },
+    [launchFileEditor],
+  );
+
+  const handleOpenWith = useCallback((tab: PaneTab, entry: Entry) => {
+    if (entry.isDir) return;
+    setOpenWithModal({ tab, entry, isNoExtension: !hasFileExtension(entry.name) });
+  }, []);
+
+  const handleCopyPath = useCallback(
+    async (fullPath: string) => {
+      try {
+        await navigator.clipboard.writeText(fullPath);
+        showToast(uiRef.current.t('toastPathCopied', { path: fullPath }));
+      } catch {
+        showToast(fullPath);
+      }
+    },
+    [showToast],
+  );
+
+  const handleSortChange = useCallback(
+    (side: 'left' | 'right', tabId: string, sortBy: SortKey) => {
+      updateTab(side, tabId, (cur) => ({
+        ...cur,
+        sortBy,
+        sortAsc: cur.sortBy === sortBy ? !cur.sortAsc : true,
+      }));
+    },
+    [updateTab],
+  );
+
+  const predictRouteOnDrag = useCallback(
+    async (srcEndpoint: string, dstSide: 'left' | 'right') => {
+      const dstTab = getActiveTab(dstSide);
+      if (!dstTab) return;
+      const isLatest = uiRequests.start('route:' + dstSide);
+      try {
+        const dec = await api.predictTransferRoute(srcEndpoint, dstTab.endpointId);
+        if (isLatest()) setPredictedDrop({ side: dstSide, route: dec.routeMode });
+      } catch {
+        if (isLatest()) setPredictedDrop(null);
+      }
+    },
+    [getActiveTab, uiRequests],
+  );
+
+  const handleCloseTab = useCallback(
+    (side: 'left' | 'right', tabId: string) => {
+      const { leftTabs: lt, rightTabs: rt, leftActiveId: la, rightActiveId: ra } = tabsRef.current;
+      const list = side === 'left' ? lt : rt;
+      if (list.length <= 1) return;
+      directoryRequests.invalidate(tabId);
+      const index = list.findIndex((x) => x.id === tabId);
+      const next = list.filter((x) => x.id !== tabId);
+      const activeId = side === 'left' ? la : ra;
+      // Activating a closed tab falls back to its neighbour instead of the first tab.
+      const nextActiveId = activeId === tabId ? next[Math.min(index, next.length - 1)].id : activeId;
+      if (side === 'left') {
+        setLeftTabs(next);
+        setLeftActiveId(nextActiveId);
+      } else {
+        setRightTabs(next);
+        setRightActiveId(nextActiveId);
+      }
+    },
+    [directoryRequests],
+  );
+
+  const handleNewLocalTab = useCallback(
+    (side: 'left' | 'right') => {
+      const home = uiRef.current.homeDir;
+      const nt = makeLocalTab(home);
+      if (side === 'left') {
+        setLeftTabs((prev) => [...prev, nt]);
+        setLeftActiveId(nt.id);
+      } else {
+        setRightTabs((prev) => [...prev, nt]);
+        setRightActiveId(nt.id);
+      }
+      void loadDirectory(side, nt.id, 'local', home, false);
+    },
+    [loadDirectory],
+  );
+
+  const makePaneHandlers = useCallback(
+    (side: 'left' | 'right'): PaneHandlers => {
+      const opposite: 'left' | 'right' = side === 'left' ? 'right' : 'left';
+      return {
+        onFocusPane: () => setActiveSide(side),
+        onSelectTab: (tabId) => (side === 'left' ? setLeftActiveId : setRightActiveId)(tabId),
+        onCloseTab: (tabId) => handleCloseTab(side, tabId),
+        onNewLocalTab: () => handleNewLocalTab(side),
+        onOpenConnectMenu: () => {
+          setActiveSide(side);
+          setShowPalette(true);
+        },
+        onNavigate: (tabId, newPath) => void navigateWithSync(side, tabId, newPath),
+        onHistoryBack: (tabId) => handleHistoryMove(side, tabId, -1),
+        onHistoryForward: (tabId) => handleHistoryMove(side, tabId, 1),
+        onRefresh: (tabId) => {
+          const list = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
+          const cur = list.find((x) => x.id === tabId);
+          if (cur) void loadDirectory(side, tabId, cur.endpointId, cur.path, false);
+        },
+        onToggleHidden: (tabId) => updateTab(side, tabId, (cur) => ({ ...cur, showHidden: !cur.showHidden })),
+        onFilterChange: (tabId, filter) => updateTab(side, tabId, (cur) => ({ ...cur, filter })),
+        onSortChange: (tabId, sortBy) => handleSortChange(side, tabId, sortBy),
+        onSelectionChange: (tabId, selectedPaths, focusedIndex) =>
+          updateTab(side, tabId, (cur) => ({ ...cur, selectedPaths, focusedIndex })),
+        onMkdir: (tab) => setMkdirModal({ side, tab }),
+        onCreateFile: (tab) => setNewFileModal({ side, tab }),
+        onRename: (tab, entry) => setRenameModal({ side, tab, entry }),
+        onEditFile: (tab, entry) => void handleEditFile(tab, entry),
+        onOpenWith: (tab, entry) => handleOpenWith(tab, entry),
+        onCopyPath: (fullPath) => void handleCopyPath(fullPath),
+        onRemove: (tab, entries) => setDeleteModal({ side, tab, entries }),
+        onTransferToOpposite: (tab, entries, kind) => {
+          const dst = getActiveTab(opposite);
+          if (dst) {
+            void handleTransferPaths(
+              tab.endpointId,
+              entries.map((e) => e.path),
+              dst.endpointId,
+              dst.path,
+              kind,
+            );
+          }
+        },
+        onDropFiles: (payload: DragPayload, dstTab: PaneTab, targetDir: string, kind: TaskKind) =>
+          void handleTransferPaths(payload.endpointId, payload.paths, dstTab.endpointId, targetDir, kind),
+        onDragStartCrossPane: (srcEp) => void predictRouteOnDrag(srcEp, opposite),
+        onDragEndCrossPane: () => setPredictedDrop(null),
+      };
+    },
+    [
+      getActiveTab,
+      handleCloseTab,
+      handleCopyPath,
+      handleEditFile,
+      handleHistoryMove,
+      handleNewLocalTab,
+      handleOpenWith,
+      handleSortChange,
+      handleTransferPaths,
+      loadDirectory,
+      navigateWithSync,
+      predictRouteOnDrag,
+      updateTab,
+    ],
+  );
+
+  const leftHandlers = useMemo(() => makePaneHandlers('left'), [makePaneHandlers]);
+  const rightHandlers = useMemo(() => makePaneHandlers('right'), [makePaneHandlers]);
+
+  const taskActions = useMemo<TaskActions>(
+    () => ({
+      onPause: (id) => void runTaskAction(() => api.pauseTask(id)),
+      onResume: (id) => void runTaskAction(() => api.resumeTask(id)),
+      onCancel: (id) => void runTaskAction(() => api.cancelTask(id)),
+      onDelete: (id) => void runTaskAction(() => api.deleteTask(id)),
+      onClearFinished: () => void runTaskAction(() => api.clearFinishedTasks()),
+    }),
+    [runTaskAction],
+  );
+
+  // Global keyboard shortcuts tailored for Xftp / niri workflows.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowPalette((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        setShowSyncDiff((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        setFocusPathSignal((n) => n + 1);
+        return;
+      }
+
+      const anyModalOpen =
+        showSiteManager ||
+        showPalette ||
+        showSyncDiff ||
+        showSettings ||
+        !!hostKeyPrompt ||
+        !!vaultPrompt ||
+        !!mkdirModal ||
+        !!newFileModal ||
+        !!renameModal ||
+        !!deleteModal ||
+        !!openWithModal;
+
+      if (inInput || anyModalOpen) {
+        return;
+      }
+
+      const curTab = getActiveTab(activeSide);
+      const oppSide: 'left' | 'right' = activeSide === 'left' ? 'right' : 'left';
+      const oppTab = getActiveTab(oppSide);
+      if (!curTab) return;
+
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleHistoryMove(activeSide, curTab.id, -1);
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleHistoryMove(activeSide, curTab.id, 1);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        void loadDirectory(activeSide, curTab.id, curTab.endpointId, curTab.path, false);
+        return;
+      }
+
+      // Sorting/filtering the whole listing is only needed for selection-aware keys.
+      let visible: Entry[] | null = null;
+      const getVisible = () => (visible ??= getVisibleSortedEntries(curTab));
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        const list = getVisible();
+        updateTab(activeSide, curTab.id, (cur) => ({
+          ...cur,
+          selectedPaths: list.map((x) => x.path),
+          focusedIndex: list.length > 0 ? 0 : -1,
+        }));
+        return;
+      }
+
+      const moveFocus = (delta: number) => {
+        const list = getVisible();
+        if (list.length === 0) return;
+        const nextIdx =
+          curTab.focusedIndex < 0 ? 0 : Math.max(0, Math.min(list.length - 1, curTab.focusedIndex + delta));
+        updateTab(activeSide, curTab.id, (cur) => ({
+          ...cur,
+          focusedIndex: nextIdx,
+          selectedPaths: [list[nextIdx].path],
+        }));
+      };
+
+      const selectIndex = (index: number) => {
+        const list = getVisible();
+        if (list.length === 0) return;
+        updateTab(activeSide, curTab.id, (cur) => ({
+          ...cur,
+          focusedIndex: index,
+          selectedPaths: [list[index].path],
+        }));
+      };
+
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        setActiveSide(oppSide);
+      } else if (e.key === '/') {
+        e.preventDefault();
+        setFocusFilterSignal((n) => n + 1);
+      } else if (e.key === 'ArrowDown' || (vimMode && e.key === 'j')) {
+        e.preventDefault();
+        moveFocus(1);
+      } else if (e.key === 'ArrowUp' || (vimMode && e.key === 'k')) {
+        e.preventDefault();
+        moveFocus(-1);
+      } else if (e.key === 'PageDown' || e.key === 'PageUp') {
+        e.preventDefault();
+        const page = Math.max(1, Math.floor((window.innerHeight - 220) / rowHeight));
+        moveFocus(e.key === 'PageDown' ? page : -page);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        selectIndex(0);
+      } else if (e.key === 'End' || (vimMode && e.key === 'G')) {
+        e.preventDefault();
+        selectIndex(getVisible().length - 1);
+      } else if (e.key === 'Enter' || (vimMode && e.key === 'l')) {
+        const list = getVisible();
+        const target = curTab.focusedIndex >= 0 ? list[curTab.focusedIndex] : undefined;
+        if (target?.isDir) {
+          e.preventDefault();
+          void navigateWithSync(activeSide, curTab.id, target.path);
+        }
+      } else if (e.key === 'Backspace' || (vimMode && e.key === 'h')) {
+        e.preventDefault();
+        void navigateWithSync(activeSide, curTab.id, parentDir(curTab.path));
+      } else if (e.key === 'F4' && curTab.selectedPaths.length === 1) {
+        e.preventDefault();
+        const ent = curTab.entries.find((x) => x.path === curTab.selectedPaths[0]);
+        if (ent && !ent.isDir) void handleEditFile(curTab, ent);
+      } else if (e.key === 'F5' && oppTab && curTab.selectedPaths.length > 0) {
+        e.preventDefault();
+        void handleTransferPaths(curTab.endpointId, curTab.selectedPaths, oppTab.endpointId, oppTab.path, 'copy');
+      } else if (e.key === 'F6' && oppTab && curTab.selectedPaths.length > 0) {
+        e.preventDefault();
+        void handleTransferPaths(curTab.endpointId, curTab.selectedPaths, oppTab.endpointId, oppTab.path, 'move');
+      } else if (e.key === 'F7') {
+        e.preventDefault();
+        setMkdirModal({ side: activeSide, tab: curTab });
+      } else if (e.key === 'F2' && curTab.selectedPaths.length === 1) {
+        e.preventDefault();
+        const ent = curTab.entries.find((x) => x.path === curTab.selectedPaths[0]);
+        if (ent) setRenameModal({ side: activeSide, tab: curTab, entry: ent });
+      } else if (e.key === 'Delete' && curTab.selectedPaths.length > 0) {
+        e.preventDefault();
+        const ents = curTab.entries.filter((x) => curTab.selectedPaths.includes(x.path));
+        if (ents.length > 0) setDeleteModal({ side: activeSide, tab: curTab, entries: ents });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeSide,
+    deleteModal,
+    getActiveTab,
+    handleEditFile,
+    handleHistoryMove,
+    handleTransferPaths,
+    hostKeyPrompt,
+    loadDirectory,
+    mkdirModal,
+    navigateWithSync,
+    newFileModal,
+    openWithModal,
+    renameModal,
+    rowHeight,
+    showPalette,
+    showSettings,
+    showSiteManager,
+    showSyncDiff,
+    updateTab,
+    vaultPrompt,
+    vimMode,
+  ]);
+
+  const handleDragDivider = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startPct = splitPct;
+    const totalW = window.innerWidth;
+    const onMove = (ev: MouseEvent) => {
+      const deltaPct = ((ev.clientX - startX) / totalW) * 100;
+      setSplitPct(Math.max(25, Math.min(75, startPct + deltaPct)));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const isLight = theme === 'light';
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
+      {/* Top Toolbar */}
+      <header className="h-10 flex items-center justify-between gap-2 px-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] shrink-0 select-none">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 font-semibold text-xs tracking-wide pr-2 mr-0.5 border-r border-[var(--border-subtle)] shrink-0">
+            <Shield className="w-4 h-4 text-blue-500" />
+            <span>双梭（SuoX）</span>
+          </div>
+
+          <button
+            onClick={() => setShowSiteManager(true)}
+            className="h-7 px-2.5 text-xs leading-none rounded-md text-[var(--text-primary)] bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-elevated)] transition-colors inline-flex items-center gap-1.5 shrink-0"
+          >
+            <Server className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <span>{t('siteManager')}</span>
+            <span className="h-4 min-w-4 px-1 text-[10px] leading-none font-mono rounded bg-[var(--bg-canvas)] text-[var(--text-muted)] inline-flex items-center justify-center">
+              {sites.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setShowPalette(true)}
+            className="h-7 px-2.5 text-xs leading-none rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors inline-flex items-center gap-1.5 shrink-0"
+            title={`${t('quickConnect')} (Ctrl+K)`}
+          >
+            <Command className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            <span>{t('quickConnect')}</span>
+          </button>
+
+          <button
+            onClick={() => setShowSyncDiff(true)}
+            className="h-7 px-2.5 text-xs leading-none rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors inline-flex items-center gap-1.5 shrink-0"
+            title={`${t('dirCompare')} (Ctrl+D)`}
+          >
+            <GitCompare className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+            <span>{t('dirCompare')}</span>
+          </button>
+
+          <button
+            onClick={() => setSyncBrowsing((v) => !v)}
+            className={`h-7 px-2.5 text-xs leading-none rounded-md border transition-colors inline-flex items-center gap-1.5 shrink-0 ${
+              syncBrowsing
+                ? 'bg-blue-500/15 border-blue-500/60 text-blue-600 dark:text-blue-300 font-medium'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title={t('syncBrowsingTip')}
+          >
+            <Link className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('syncBrowsing')}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1 text-xs shrink-0">
+          {editSessions.length > 0 && (
+            <div className="h-7 flex items-center gap-1 px-2 rounded-md bg-purple-500/15 border border-purple-500/35 text-purple-600 dark:text-purple-200 mr-1">
+              <FileCode2 className="w-3.5 h-3.5" />
+              <span>
+                {t('watchingEdits')} {editSessions.length}
+              </span>
+              <button
+                onClick={async () => {
+                  for (const s of editSessions) {
+                    await api.stopEditSession(s.id);
+                  }
+                  setEditSessions([]);
+                }}
+                className="hover:text-rose-500 ml-0.5"
+                title={t('stopAllEditsTip')}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {vaultPrompt && (
+            <button
+              onClick={() => setVaultPrompt({ hasFile: vaultPrompt.hasFile })}
+              className="h-7 px-2 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 transition-colors flex items-center gap-1 mr-1"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>{t('unlockVaultBtn')}</span>
+            </button>
+          )}
+
+          {vimMode && (
+            <span
+              className="h-6 px-1.5 rounded text-[10px] font-mono font-medium bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 flex items-center mr-0.5"
+              title={t('vimModeTip')}
+            >
+              VIM
+            </span>
+          )}
+
+          <button
+            onClick={() => setTheme(isLight ? 'dark' : 'light')}
+            className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            title={isLight ? t('toggleDarkMode') : t('toggleLightMode')}
+          >
+            {isLight ? <Moon className="w-4 h-4 text-indigo-500" /> : <Sun className="w-4 h-4 text-amber-400" />}
+          </button>
+
+          <button
+            ref={settingsBtnRef}
+            onClick={() => setShowSettings((v) => !v)}
+            aria-expanded={showSettings}
+            className={`h-7 px-2 rounded-md flex items-center gap-1.5 transition-colors ${
+              showSettings
+                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title={t('settingsTitle')}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span className="text-xs">{t('settingsBtn')}</span>
+          </button>
+        </div>
+      </header>
+
+      <SettingsPopover
+        open={showSettings}
+        onClose={() => setShowSettings(false)}
+        anchorRef={settingsBtnRef}
+        theme={theme}
+        onChangeTheme={setTheme}
+        locale={locale}
+        onChangeLocale={setLocale}
+        conflictPolicy={conflictPolicy}
+        onChangeConflictPolicy={setConflictPolicy}
+        fontSize={fontSize}
+        onChangeFontSize={setFontSize}
+        editorCmd={editorCmd}
+        onChangeEditorCmd={setEditorCmd}
+        noExtEditorCmd={noExtEditorCmd}
+        onClearNoExtEditorCmd={() => setNoExtEditorCmd('')}
+        detectedEditors={detectedEditors}
+        vimMode={vimMode}
+        onToggleVimMode={() => setVimMode((v) => !v)}
+      />
+
+      {/* Main Dual Pane Workspace */}
+      <main className="flex flex-1 min-h-0 overflow-hidden p-1.5 gap-0">
+        <div style={{ width: `${splitPct}%` }} className="h-full min-w-0">
+          <FilePane
+            side="left"
+            active={activeSide === 'left'}
+            tabs={leftTabs}
+            activeTabId={leftActiveId}
+            predictedDropRoute={predictedDrop?.side === 'left' ? predictedDrop.route : null}
+            columnConfig={columnConfig}
+            onChangeColumnConfig={setColumnConfig}
+            fontSize={fontSize}
+            rowHeight={rowHeight}
+            handlers={leftHandlers}
+            focusPathSignal={focusPathSignal}
+            focusFilterSignal={focusFilterSignal}
+          />
+        </div>
+
+        <div
+          onMouseDown={handleDragDivider}
+          className="w-1.5 cursor-col-resize group flex items-center justify-center shrink-0"
+        >
+          <span className="w-px h-8 rounded-full bg-[var(--border-strong)] opacity-40 group-hover:opacity-100 group-hover:bg-blue-500 group-hover:h-16 transition-all" />
+        </div>
+
+        <div style={{ width: `${100 - splitPct}%` }} className="h-full min-w-0">
+          <FilePane
+            side="right"
+            active={activeSide === 'right'}
+            tabs={rightTabs}
+            activeTabId={rightActiveId}
+            predictedDropRoute={predictedDrop?.side === 'right' ? predictedDrop.route : null}
+            columnConfig={columnConfig}
+            onChangeColumnConfig={setColumnConfig}
+            fontSize={fontSize}
+            rowHeight={rowHeight}
+            handlers={rightHandlers}
+            focusPathSignal={focusPathSignal}
+            focusFilterSignal={focusFilterSignal}
+          />
+        </div>
+      </main>
+
+      {/* Bottom Transfer Drawer */}
+      <TransferDrawer actions={taskActions} />
+
+      {/* Global Custom Themed Tooltip Layer */}
+      <TooltipLayer />
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-12 right-4 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-blue-500/50 text-xs shadow-xl z-50">
+          {toast}
+        </div>
+      )}
+
+      {/* Action & Feature Modals */}
+      {mkdirModal && (
+        <InputDialog
+          title={t('dlgMkdirTitle')}
+          placeholder={t('dlgMkdirPlaceholder')}
+          onCancel={() => setMkdirModal(null)}
+          onConfirm={async (name) => {
+            const { side, tab } = mkdirModal;
+            if (!isSingleName(name)) {
+              showToast(t('toastInvalidName'));
+              return;
+            }
+            setMkdirModal(null);
+            try {
+              await api.makeDir(tab.endpointId, tab.path, name);
+              refreshAfterFileOperation(side, tab);
+            } catch (err) {
+              showToast(t('toastMkdirFailed', { err: String(err) }));
+            }
+          }}
+        />
+      )}
+
+      {newFileModal && (
+        <InputDialog
+          title={t('dlgNewFileTitle')}
+          placeholder={t('dlgNewFilePlaceholder')}
+          onCancel={() => setNewFileModal(null)}
+          onConfirm={async (name) => {
+            const { side, tab } = newFileModal;
+            if (!isSingleName(name)) {
+              showToast(t('toastInvalidName'));
+              return;
+            }
+            setNewFileModal(null);
+            try {
+              await api.createFile(tab.endpointId, tab.path, name);
+              refreshAfterFileOperation(side, tab);
+            } catch (err) {
+              showToast(t('toastCreateFileFailed', { err: String(err) }));
+            }
+          }}
+        />
+      )}
+
+      {renameModal && (
+        <InputDialog
+          title={t('dlgRenameTitle')}
+          placeholder={t('dlgRenamePlaceholder')}
+          initialValue={renameModal.entry.name}
+          selectStem={!renameModal.entry.isDir}
+          onCancel={() => setRenameModal(null)}
+          onConfirm={async (nextName) => {
+            const { side, tab, entry } = renameModal;
+            if (nextName === entry.name) return;
+            if (!isSingleName(nextName)) {
+              showToast(t('toastInvalidName'));
+              return;
+            }
+            setRenameModal(null);
+            try {
+              await api.renamePath(tab.endpointId, entry.path, nextName);
+              refreshAfterFileOperation(side, tab);
+            } catch (err) {
+              showToast(t('toastRenameFailed', { err: String(err) }));
+            }
+          }}
+        />
+      )}
+
+      {deleteModal && (
+        <ConfirmDeleteDialog
+          names={deleteModal.entries.map((e) => e.name)}
+          onCancel={() => setDeleteModal(null)}
+          onConfirm={async () => {
+            const { side, tab, entries } = deleteModal;
+            setDeleteModal(null);
+            for (const ent of entries) {
+              try {
+                await api.removePath(tab.endpointId, ent.path, ent.isDir);
+              } catch (err) {
+                showToast(t('toastDeleteFailed', { name: ent.name, err: String(err) }));
+              }
+            }
+            refreshAfterFileOperation(side, tab);
+          }}
+        />
+      )}
+
+      {showSiteManager && (
+        <SiteManagerModal
+          sites={sites}
+          onClose={() => setShowSiteManager(false)}
+          onSaveSite={async (site, secret) => {
+            const saved = await api.saveSite(site, secret);
+            setSites(await api.listSites());
+            return saved;
+          }}
+          onDeleteSite={async (id) => {
+            await api.deleteSite(id);
+            setSites(await api.listSites());
+          }}
+          onImportSSHConfig={async () => {
+            const imported = await api.importSSHConfig();
+            setSites(await api.listSites());
+            return imported.length;
+          }}
+          onConnectSite={(s) => void connectSiteInSide(s, activeSide)}
+        />
+      )}
+
+      {showSyncDiff && getActiveTab('left') && getActiveTab('right') && (
+        <SyncDiffModal
+          leftTab={getActiveTab('left')!}
+          rightTab={getActiveTab('right')!}
+          onClose={() => setShowSyncDiff(false)}
+          onSyncStarted={(count) => {
+            showToast(t('toastSyncEnqueued', { count }));
+            void transferStore.refresh();
+          }}
+        />
+      )}
+
+      {showPalette && (
+        <CommandPalette
+          sites={sites}
+          activeSide={activeSide}
+          onClose={() => setShowPalette(false)}
+          onOpenLocal={() => handleNewLocalTab(activeSide)}
+          onConnectSite={(s) => void connectSiteInSide(s, activeSide)}
+          onOpenSiteManager={() => setShowSiteManager(true)}
+        />
+      )}
+
+      {hostKeyPrompt && (
+        <HostKeyDialog
+          prompt={hostKeyPrompt.error}
+          onCancel={() => setHostKeyPrompt(null)}
+          onTrust={async () => {
+            const target = hostKeyPrompt;
+            setHostKeyPrompt(null);
+            try {
+              await api.trustHostKey(target.error.knownHostLine);
+            } catch (err) {
+              showToast(t('toastTrustFailed', { err: String(err) }));
+              return;
+            }
+            void connectSiteInSide(target.site, target.side);
+          }}
+        />
+      )}
+
+      {openWithModal && (
+        <OpenWithDialog
+          fileName={openWithModal.entry.name}
+          isNoExtension={openWithModal.isNoExtension}
+          defaultCommand={openWithModal.isNoExtension ? noExtEditorCmd || editorCmd : editorCmd}
+          candidates={detectedEditors}
+          onCancel={() => setOpenWithModal(null)}
+          onConfirm={(cmd, remember) => {
+            const target = openWithModal;
+            setOpenWithModal(null);
+            if (remember) {
+              if (target.isNoExtension) {
+                setNoExtEditorCmd(cmd);
+              } else {
+                setEditorCmd(cmd === 'xdg-open' ? '' : cmd);
+              }
+            }
+            void launchFileEditor(target.tab, target.entry, cmd);
+          }}
+        />
+      )}
+
+      {vaultPrompt && (
+        <VaultUnlockModal
+          hasVaultFile={vaultPrompt.hasFile}
+          onSkip={() => setVaultPrompt(null)}
+          onUnlock={async (pwd) => {
+            await api.unlockVault(pwd);
+            setVaultPrompt(null);
+            showToast(t('toastVaultUnlocked'));
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+export default App;

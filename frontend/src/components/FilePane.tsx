@@ -1,0 +1,1308 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AppWindow,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowRightLeft,
+  ArrowUp,
+  Check,
+  ChevronRight,
+  Columns3,
+  Copy,
+  CornerLeftUp,
+  Eye,
+  EyeOff,
+  FileCode2,
+  FilePlus,
+  Folder,
+  FolderPlus,
+  HardDrive,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Server,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { FILE_ROW_OVERSCAN } from '../constants/ui';
+import type {
+  Entry,
+  OptionalColumnKey,
+  PaneTab,
+  RouteMode,
+  SortKey,
+  TableColumnConfig,
+  TaskKind,
+} from '../types/models';
+import { buildBreadcrumbs, collapseBreadcrumbs } from '../utils/breadcrumbs';
+import { DEFAULT_COLUMN_CONFIG, OPTIONAL_COLUMN_ORDER, resizeColumnPair } from '../utils/columns';
+import { formatBytes, formatMode, formatTime, getVisibleSortedEntries, parentDir, routeBadge } from '../utils/format';
+import { useVirtualScroll } from '../utils/useVirtualScroll';
+import { useI18n } from '../i18n';
+import { FileIcon } from './FileIcon';
+
+export interface DragPayload {
+  fromPane: 'left' | 'right';
+  endpointId: string;
+  paths: string[];
+}
+
+export interface PaneHandlers {
+  onFocusPane: () => void;
+  onSelectTab: (tabId: string) => void;
+  onCloseTab: (tabId: string) => void;
+  onNewLocalTab: () => void;
+  onOpenConnectMenu: () => void;
+  onNavigate: (tabId: string, newPath: string) => void;
+  onHistoryBack: (tabId: string) => void;
+  onHistoryForward: (tabId: string) => void;
+  onRefresh: (tabId: string) => void;
+  onToggleHidden: (tabId: string) => void;
+  onFilterChange: (tabId: string, filter: string) => void;
+  onSortChange: (tabId: string, sortBy: SortKey) => void;
+  onSelectionChange: (tabId: string, selectedPaths: string[], focusedIndex: number) => void;
+  onMkdir: (tab: PaneTab) => void;
+  onCreateFile: (tab: PaneTab) => void;
+  onRename: (tab: PaneTab, entry: Entry) => void;
+  onEditFile: (tab: PaneTab, entry: Entry) => void;
+  onOpenWith: (tab: PaneTab, entry: Entry) => void;
+  onCopyPath: (fullPath: string) => void;
+  onRemove: (tab: PaneTab, entries: Entry[]) => void;
+  onTransferToOpposite: (tab: PaneTab, entries: Entry[], kind: TaskKind) => void;
+  onDropFiles: (payload: DragPayload, dstTab: PaneTab, targetDir: string, kind: TaskKind) => void;
+  onDragStartCrossPane: (srcEndpoint: string) => void;
+  onDragEndCrossPane: () => void;
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  entry?: Entry;
+}
+
+interface ColumnMenuState {
+  x: number;
+  y: number;
+}
+
+interface FilePaneProps {
+  side: 'left' | 'right';
+  active: boolean;
+  tabs: PaneTab[];
+  activeTabId: string;
+  predictedDropRoute?: RouteMode | null;
+  columnConfig: TableColumnConfig;
+  onChangeColumnConfig: (updater: (cur: TableColumnConfig) => TableColumnConfig) => void;
+  fontSize: number;
+  rowHeight: number;
+  handlers: PaneHandlers;
+  focusPathSignal: number;
+  focusFilterSignal: number;
+}
+
+interface RowHandlers {
+  onClick: (e: React.MouseEvent, entry: Entry, index: number) => void;
+  onDoubleClick: (entry: Entry) => void;
+  onContextMenu: (e: React.MouseEvent, entry: Entry, index: number) => void;
+  onDragStart: (e: React.DragEvent, entry: Entry) => void;
+  onDragEnd: () => void;
+  onDragOver: (e: React.DragEvent, entry: Entry) => void;
+  onDragLeave: (entry: Entry) => void;
+  onDrop: (e: React.DragEvent, entry: Entry) => void;
+}
+
+const FileRow: React.FC<{
+  entry: Entry;
+  index: number;
+  isSelected: boolean;
+  isDropTarget: boolean;
+  showSize: boolean;
+  showPerms: boolean;
+  showMtime: boolean;
+  fontSize: number;
+  rowHeight: number;
+  rowHandlers: RowHandlers;
+}> = React.memo(
+  ({ entry, index, isSelected, isDropTarget, showSize, showPerms, showMtime, fontSize, rowHeight, rowHandlers }) => {
+    const metaFontSize = Math.max(10, fontSize - 1);
+    const iconCls = fontSize >= 15 ? 'w-4 h-4 shrink-0' : 'w-3.5 h-3.5 shrink-0';
+    return (
+      <tr
+        style={{
+          height: `${rowHeight}px`,
+          backgroundColor: isSelected ? 'var(--bg-selected)' : undefined,
+        }}
+        draggable
+        onDragStart={(e) => rowHandlers.onDragStart(e, entry)}
+        onDragEnd={rowHandlers.onDragEnd}
+        onDragOver={(e) => rowHandlers.onDragOver(e, entry)}
+        onDragLeave={() => rowHandlers.onDragLeave(entry)}
+        onDrop={(e) => rowHandlers.onDrop(e, entry)}
+        onClick={(e) => rowHandlers.onClick(e, entry, index)}
+        onDoubleClick={() => rowHandlers.onDoubleClick(entry)}
+        onContextMenu={(e) => rowHandlers.onContextMenu(e, entry, index)}
+        className={`cursor-default ${
+          isDropTarget
+            ? 'ring-1 ring-inset ring-blue-500 bg-blue-500/20'
+            : isSelected
+              ? 'text-[var(--text-primary)]'
+              : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+        }`}
+      >
+        <td className="py-0.5 pl-2.5 pr-2 max-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileIcon entry={entry} className={iconCls} />
+            <span className="truncate font-mono" style={{ fontSize: `${fontSize}px` }}>
+              {entry.name}
+            </span>
+            {entry.isSymlink && entry.linkTarget && (
+              <span
+                className="text-cyan-600 dark:text-cyan-400/80 truncate shrink-0 max-w-[40%]"
+                style={{ fontSize: `${Math.max(10, fontSize - 2)}px` }}
+              >
+                → {entry.linkTarget}
+              </span>
+            )}
+          </div>
+        </td>
+        {showSize && (
+          <td
+            className="py-0.5 px-2.5 text-left font-mono text-[var(--text-muted)] whitespace-nowrap overflow-hidden text-ellipsis"
+            style={{ fontSize: `${metaFontSize}px` }}
+          >
+            {entry.isDir ? '<DIR>' : formatBytes(entry.size)}
+          </td>
+        )}
+        {showPerms && (
+          <td
+            className="py-0.5 px-2.5 text-left font-mono text-[var(--text-muted)] whitespace-nowrap overflow-hidden text-ellipsis"
+            style={{ fontSize: `${metaFontSize}px` }}
+          >
+            {formatMode(entry.mode, entry.isDir, entry.isSymlink)}
+          </td>
+        )}
+        {showMtime && (
+          <td
+            className="py-0.5 px-2.5 text-left font-mono text-[var(--text-muted)] whitespace-nowrap overflow-hidden text-ellipsis"
+            style={{ fontSize: `${metaFontSize}px` }}
+          >
+            {formatTime(entry.modTimeUnix)}
+          </td>
+        )}
+      </tr>
+    );
+  },
+);
+FileRow.displayName = 'FileRow';
+
+const FilePaneInner: React.FC<FilePaneProps> = ({
+  side,
+  active,
+  tabs,
+  activeTabId,
+  predictedDropRoute,
+  columnConfig,
+  onChangeColumnConfig,
+  fontSize,
+  rowHeight,
+  handlers,
+  focusPathSignal,
+  focusFilterSignal,
+}) => {
+  const { t } = useI18n();
+  const tab = tabs.find((x) => x.id === activeTabId) ?? tabs[0];
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathInput, setPathInput] = useState(tab?.path ?? '/');
+  const [pathBarWidth, setPathBarWidth] = useState(360);
+  const [collapsedMenuOpen, setCollapsedMenuOpen] = useState(false);
+  const [dragOver, setDragOver] = useState<'copy' | 'move' | null>(null);
+  const [dropRowPath, setDropRowPath] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [colMenu, setColMenu] = useState<ColumnMenuState | null>(null);
+  const [resizingCol, setResizingCol] = useState<OptionalColumnKey | null>(null);
+
+  const pathBarRef = useRef<HTMLDivElement>(null);
+  const pathInputRef = useRef<HTMLInputElement>(null);
+  const filterInputRef = useRef<HTMLInputElement>(null);
+  const nameThRef = useRef<HTMLTableCellElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const { scrollTop, viewportHeight, onScroll, resetScroll } = useVirtualScroll(scrollRef, 600);
+
+  const enterPathEdit = useCallback(() => {
+    setCollapsedMenuOpen(false);
+    setEditingPath(true);
+    setTimeout(() => {
+      pathInputRef.current?.focus();
+      pathInputRef.current?.select();
+    }, 0);
+  }, []);
+
+  useEffect(() => {
+    if (tab) {
+      setPathInput(tab.path);
+      setEditingPath(false);
+      setCollapsedMenuOpen(false);
+      resetScroll();
+    }
+  }, [tab?.id, tab?.path, resetScroll]);
+
+  useEffect(() => {
+    const el = pathBarRef.current;
+    if (!el) return;
+    setPathBarWidth(el.clientWidth || 360);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0) {
+          setPathBarWidth(entry.contentRect.width);
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [editingPath]);
+
+  useEffect(() => {
+    if (active && focusPathSignal > 0) {
+      enterPathEdit();
+    }
+  }, [focusPathSignal, active, enterPathEdit]);
+
+  useEffect(() => {
+    if (active && focusFilterSignal > 0) {
+      filterInputRef.current?.focus();
+      filterInputRef.current?.select();
+    }
+  }, [focusFilterSignal, active]);
+
+  // Dismiss floating menus on outside click or Escape key.
+  useEffect(() => {
+    if (!ctxMenu && !colMenu && !collapsedMenuOpen) return;
+    const closeAll = () => {
+      setCtxMenu(null);
+      setColMenu(null);
+      setCollapsedMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeAll();
+    };
+    window.addEventListener('click', closeAll);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', closeAll);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu, colMenu, collapsedMenuOpen]);
+
+  const visibleEntries = useMemo(
+    () => getVisibleSortedEntries(tab),
+    [tab?.entries, tab?.filter, tab?.showHidden, tab?.sortBy, tab?.sortAsc],
+  );
+  const selectedSet = useMemo(() => new Set(tab?.selectedPaths ?? []), [tab?.selectedPaths]);
+  const selectedEntries = useMemo(
+    () => visibleEntries.filter((e) => selectedSet.has(e.path)),
+    [visibleEntries, selectedSet],
+  );
+  const selectedFileStats = useMemo(() => {
+    let bytes = 0;
+    let fileCount = 0;
+    for (const e of selectedEntries) {
+      if (!e.isDir) {
+        bytes += e.size;
+        fileCount++;
+      }
+    }
+    return { bytes, fileCount };
+  }, [selectedEntries]);
+
+  const tabPath = tab?.path ?? '/';
+  const breadcrumbs = useMemo(() => buildBreadcrumbs(tabPath), [tabPath]);
+  const collapsedCrumbs = useMemo(
+    () => collapseBreadcrumbs(breadcrumbs, pathBarWidth),
+    [breadcrumbs, pathBarWidth],
+  );
+
+  const visibleOptionalCols = useMemo(
+    () => OPTIONAL_COLUMN_ORDER.filter((col) => columnConfig.visible[col]),
+    [columnConfig.visible],
+  );
+  const colCount = 1 + visibleOptionalCols.length;
+
+  const paneRef = useRef({ tab, visibleEntries, selectedSet, selectedEntries });
+  paneRef.current = { tab, visibleEntries, selectedSet, selectedEntries };
+
+  const handleDropIntoDir = useCallback(
+    (e: React.DragEvent, targetDir: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDragOver(null);
+      setDropRowPath(null);
+      handlers.onDragEndCrossPane();
+      const raw = e.dataTransfer.getData('application/x-tuu-sftp');
+      if (!raw) return;
+      try {
+        const payload = JSON.parse(raw) as DragPayload;
+        const cur = paneRef.current.tab;
+        if (!cur) return;
+        if (payload.fromPane === side && targetDir === cur.path && payload.endpointId === cur.endpointId) {
+          return;
+        }
+        handlers.onDropFiles(payload, cur, targetDir, e.shiftKey ? 'move' : 'copy');
+      } catch {
+        // Ignore malformed external drag payloads.
+      }
+    },
+    [handlers, side],
+  );
+
+  const rowHandlers = useMemo<RowHandlers>(
+    () => ({
+      onClick: (e, entry, index) => {
+        const { tab: cur, visibleEntries: list } = paneRef.current;
+        if (!cur) return;
+        handlers.onFocusPane();
+        if (e.ctrlKey || e.metaKey) {
+          const next = new Set(cur.selectedPaths);
+          if (next.has(entry.path)) {
+            next.delete(entry.path);
+          } else {
+            next.add(entry.path);
+          }
+          handlers.onSelectionChange(cur.id, Array.from(next), index);
+        } else if (e.shiftKey && cur.focusedIndex >= 0 && cur.focusedIndex < list.length) {
+          const lo = Math.min(cur.focusedIndex, index);
+          const hi = Math.max(cur.focusedIndex, index);
+          handlers.onSelectionChange(
+            cur.id,
+            list.slice(lo, hi + 1).map((x) => x.path),
+            index,
+          );
+        } else {
+          handlers.onSelectionChange(cur.id, [entry.path], index);
+        }
+      },
+      onDoubleClick: (entry) => {
+        const cur = paneRef.current.tab;
+        if (!cur) return;
+        if (entry.isDir) {
+          handlers.onNavigate(cur.id, entry.path);
+        } else {
+          handlers.onEditFile(cur, entry);
+        }
+      },
+      onContextMenu: (e, entry, index) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const { tab: cur, selectedSet: sel } = paneRef.current;
+        if (!cur) return;
+        handlers.onFocusPane();
+        setColMenu(null);
+        if (!sel.has(entry.path)) {
+          handlers.onSelectionChange(cur.id, [entry.path], index);
+        }
+        const menuW = 236;
+        const menuH = 330;
+        const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
+        const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
+        setCtxMenu({ x: Math.max(8, x), y: Math.max(8, y), entry });
+      },
+      onDragStart: (e, entry) => {
+        const { tab: cur, selectedSet: sel, selectedEntries: selEntries } = paneRef.current;
+        if (!cur) return;
+        const paths = sel.has(entry.path) && selEntries.length > 0 ? selEntries.map((x) => x.path) : [entry.path];
+        const payload: DragPayload = { fromPane: side, endpointId: cur.endpointId, paths };
+        e.dataTransfer.setData('application/x-tuu-sftp', JSON.stringify(payload));
+        e.dataTransfer.effectAllowed = 'copyMove';
+        handlers.onDragStartCrossPane(cur.endpointId);
+      },
+      onDragEnd: () => handlers.onDragEndCrossPane(),
+      onDragOver: (e, entry) => {
+        if (!entry.isDir || !e.dataTransfer.types.includes('application/x-tuu-sftp')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setDropRowPath(entry.path);
+        setDragOver(e.shiftKey ? 'move' : 'copy');
+      },
+      onDragLeave: (entry) => setDropRowPath((cur) => (cur === entry.path ? null : cur)),
+      onDrop: (e, entry) => {
+        if (entry.isDir) handleDropIntoDir(e, entry.path);
+      },
+    }),
+    [handlers, side, handleDropIntoDir],
+  );
+
+  const handlePaneDragOver = useCallback((e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('application/x-tuu-sftp')) return;
+    e.preventDefault();
+    const kind: 'copy' | 'move' = e.shiftKey ? 'move' : 'copy';
+    e.dataTransfer.dropEffect = kind;
+    setDragOver(kind);
+  }, []);
+
+  const openPaneContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handlers.onFocusPane();
+      setColMenu(null);
+      const menuW = 224;
+      const menuH = 190;
+      const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
+      const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
+      setCtxMenu({ x: Math.max(8, x), y: Math.max(8, y) });
+    },
+    [handlers],
+  );
+
+  const openColumnMenuAt = useCallback((clientX: number, clientY: number) => {
+    setCtxMenu(null);
+    const menuW = 190;
+    const menuH = 176;
+    const x = Math.min(clientX, window.innerWidth - menuW - 8);
+    const y = Math.min(clientY, window.innerHeight - menuH - 8);
+    setColMenu({ x: Math.max(8, x), y: Math.max(8, y) });
+  }, []);
+
+  const handleColumnResizeStart = useCallback(
+    (e: React.MouseEvent, leftCol: OptionalColumnKey | null, rightCol: OptionalColumnKey) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startWidths = { ...columnConfig.widths };
+      const startNameWidth = nameThRef.current?.getBoundingClientRect().width ?? 240;
+      setResizingCol(rightCol);
+      document.body.style.cursor = 'col-resize';
+
+      const onMove = (ev: MouseEvent) => {
+        const dx = ev.clientX - startX;
+        const nextWidths = resizeColumnPair(startWidths, leftCol, rightCol, dx, startNameWidth);
+        onChangeColumnConfig((cur) => ({ ...cur, widths: nextWidths }));
+      };
+      const onUp = () => {
+        setResizingCol(null);
+        document.body.style.cursor = '';
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [columnConfig.widths, onChangeColumnConfig],
+  );
+
+  const handleResetColumnWidths = useCallback(
+    (e?: React.MouseEvent) => {
+      e?.stopPropagation();
+      onChangeColumnConfig((cur) => ({ ...cur, widths: { ...DEFAULT_COLUMN_CONFIG.widths } }));
+    },
+    [onChangeColumnConfig],
+  );
+
+  const toggleColumnVisibility = useCallback(
+    (col: OptionalColumnKey) => {
+      onChangeColumnConfig((cur) => ({
+        ...cur,
+        visible: { ...cur.visible, [col]: !cur.visible[col] },
+      }));
+    },
+    [onChangeColumnConfig],
+  );
+
+  // Keep keyboard-focused row visible inside the virtualized viewport.
+  const focusedIdx = tab?.focusedIndex ?? -1;
+  const hasParent = tabPath !== '/' && tabPath !== '';
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || focusedIdx < 0) return;
+    const rowTop = (hasParent ? focusedIdx + 1 : focusedIdx) * rowHeight;
+    const rowBottom = rowTop + rowHeight;
+    if (rowTop < el.scrollTop) {
+      el.scrollTop = rowTop;
+    } else if (rowBottom > el.scrollTop + el.clientHeight) {
+      el.scrollTop = Math.max(0, rowBottom - el.clientHeight);
+    }
+  }, [focusedIdx, hasParent, rowHeight]);
+
+  if (!tab) return null;
+
+  const isRemote = tab.endpointId !== 'local';
+  const canBack = tab.historyIndex > 0;
+  const canForward = tab.historyIndex < tab.history.length - 1;
+  const parentPath = parentDir(tab.path);
+
+  const renderSortIcon = (col: SortKey) => {
+    if (tab.sortBy !== col) return null;
+    return tab.sortAsc ? (
+      <ArrowUp className="w-3 h-3 shrink-0 text-blue-500" />
+    ) : (
+      <ArrowDown className="w-3 h-3 shrink-0 text-blue-500" />
+    );
+  };
+
+  const predictedBadge = predictedDropRoute ? routeBadge(predictedDropRoute) : null;
+
+  const total = visibleEntries.length;
+  const startIdx = Math.max(0, Math.floor(scrollTop / rowHeight) - FILE_ROW_OVERSCAN);
+  const endIdx = Math.min(total, startIdx + Math.ceil(viewportHeight / rowHeight) + FILE_ROW_OVERSCAN * 2);
+  const topPad = startIdx * rowHeight;
+  const bottomPad = Math.max(0, (total - endIdx) * rowHeight);
+  const windowEntries = visibleEntries.slice(startIdx, endIdx);
+
+  const hasEntryOrSelectionActions = Boolean(ctxMenu?.entry || selectedEntries.length > 0);
+  const lastBreadcrumbPath = breadcrumbs[breadcrumbs.length - 1]?.fullPath;
+  const headerFontSize = Math.max(11, Math.min(14, fontSize - 1));
+  const headerHeight = Math.max(28, rowHeight + 2);
+
+  const columnMeta: Record<OptionalColumnKey, { label: string; sortKey?: SortKey }> = {
+    size: { label: t('colSize'), sortKey: 'size' },
+    perms: { label: t('colPerms') },
+    mtime: { label: t('colModified'), sortKey: 'mtime' },
+  };
+
+  return (
+    <div
+      onMouseDown={handlers.onFocusPane}
+      onDragOver={handlePaneDragOver}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setDragOver(null);
+          setDropRowPath(null);
+        }
+      }}
+      onDrop={(e) => handleDropIntoDir(e, tab.path)}
+      className="relative flex flex-col h-full min-w-0 bg-[var(--bg-canvas)] border rounded-[4px] overflow-hidden transition-colors"
+      style={{ borderColor: active ? 'var(--accent-border)' : 'var(--border-subtle)' }}
+    >
+      {/* Multi-Tab Bar */}
+      <div className="h-8 flex items-end gap-1 px-1.5 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] overflow-x-auto shrink-0 select-none">
+        {tabs.map((item) => {
+          const isCur = item.id === tab.id;
+          const remote = item.endpointId !== 'local';
+          return (
+            <div
+              key={item.id}
+              onClick={() => handlers.onSelectTab(item.id)}
+              className={`group flex items-center gap-1.5 px-2.5 h-7 text-xs rounded-t-md cursor-pointer border-t border-x max-w-[180px] transition-colors ${
+                isCur
+                  ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-strong)] -mb-px font-medium'
+                  : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {remote ? (
+                <Server className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <HardDrive className="w-3.5 h-3.5 text-blue-500 dark:text-blue-400 shrink-0" />
+              )}
+              <span className="truncate">{remote ? item.title : t('localTabTitle')}</span>
+              {tabs.length > 1 && (
+                <button
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    handlers.onCloseTab(item.id);
+                  }}
+                  className="opacity-50 group-hover:opacity-100 hover:text-rose-500 ml-0.5 rounded p-0.5"
+                  title={t('closeTabTip')}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        <div className="flex items-center gap-0.5 ml-0.5 pb-1 shrink-0">
+          <button
+            onClick={handlers.onNewLocalTab}
+            className="h-6 w-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            title={t('newLocalTabTip')}
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={handlers.onOpenConnectMenu}
+            className="h-6 px-2 rounded text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 transition-colors flex items-center gap-1"
+            title={t('connectSiteTip')}
+          >
+            <Server className="w-3 h-3" />
+            {t('connectBtn')}
+          </button>
+        </div>
+      </div>
+
+      {/* Navigation, Click-to-Edit Smart Breadcrumb Path Bar & Compact Controls */}
+      <div className="h-9 flex items-center gap-1 px-2 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] shrink-0">
+        <span
+          className={`w-2 h-2 rounded-full shrink-0 mr-0.5 ${
+            isRemote ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.55)]' : 'bg-blue-500'
+          }`}
+          title={isRemote ? tab.endpointId : t('localTabTitle')}
+        />
+
+        <div className="flex items-center shrink-0">
+          <button
+            disabled={!canBack}
+            onClick={() => handlers.onHistoryBack(tab.id)}
+            className="h-7 w-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 transition-colors"
+            title={t('backTip')}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            disabled={!canForward}
+            onClick={() => handlers.onHistoryForward(tab.id)}
+            className="h-7 w-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 transition-colors"
+            title={t('forwardTip')}
+          >
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => handlers.onNavigate(tab.id, parentPath)}
+            className="h-7 w-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+            title={t('upTip')}
+          >
+            <ArrowUp className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Click-to-edit smart breadcrumb bar without any horizontal scrollbar */}
+        {editingPath ? (
+          <form
+            className="flex-1 min-w-0"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setEditingPath(false);
+              handlers.onNavigate(tab.id, pathInput.trim() || '/');
+            }}
+          >
+            <input
+              ref={pathInputRef}
+              value={pathInput}
+              onChange={(e) => setPathInput(e.target.value)}
+              onBlur={() => setEditingPath(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setPathInput(tab.path);
+                  setEditingPath(false);
+                }
+              }}
+              className="w-full h-7 px-2 text-xs font-mono bg-[var(--bg-input)] border border-blue-500 rounded-md text-[var(--text-primary)] focus:outline-none"
+              placeholder="/path/to/dir"
+            />
+          </form>
+        ) : (
+          <div
+            ref={pathBarRef}
+            onClick={enterPathEdit}
+            className="relative flex-1 min-w-0 h-7 flex items-center gap-0.5 px-2 bg-[var(--bg-surface)] hover:border-[var(--border-strong)] border border-[var(--border-subtle)] rounded-md text-xs font-mono cursor-text transition-colors"
+            title={`${tab.path} — ${t('editPathTip')}`}
+          >
+            <div className="flex items-center gap-0.5 min-w-0 flex-1 overflow-hidden whitespace-nowrap">
+              {collapsedCrumbs.leading.map((bc, idx) => {
+                const isLast =
+                  collapsedCrumbs.collapsed.length === 0 &&
+                  collapsedCrumbs.trailing.length === 0 &&
+                  bc.fullPath === lastBreadcrumbPath;
+                return (
+                  <React.Fragment key={bc.fullPath}>
+                    {idx > 1 && <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0 opacity-70" />}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isLast) {
+                          enterPathEdit();
+                        } else {
+                          handlers.onNavigate(tab.id, bc.fullPath);
+                        }
+                      }}
+                      className={`px-1 py-0.5 rounded hover:bg-[var(--bg-hover)] transition-colors ${
+                        isLast
+                          ? 'text-[var(--text-primary)] font-semibold truncate cursor-text'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer'
+                      }`}
+                    >
+                      {bc.label}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+
+              {collapsedCrumbs.collapsed.length > 0 && (
+                <>
+                  <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0 opacity-70" />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCollapsedMenuOpen((v) => !v);
+                    }}
+                    className="h-5 px-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer"
+                    title={t('pathCollapsedTip')}
+                  >
+                    <MoreHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+
+              {collapsedCrumbs.trailing.map((bc) => {
+                const isLast = bc.fullPath === lastBreadcrumbPath;
+                return (
+                  <React.Fragment key={bc.fullPath}>
+                    <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0 opacity-70" />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isLast) {
+                          enterPathEdit();
+                        } else {
+                          handlers.onNavigate(tab.id, bc.fullPath);
+                        }
+                      }}
+                      className={`px-1 py-0.5 rounded hover:bg-[var(--bg-hover)] transition-colors ${
+                        isLast
+                          ? 'text-[var(--text-primary)] font-semibold truncate cursor-text'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer'
+                      }`}
+                    >
+                      {bc.label}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+            </div>
+
+            {collapsedMenuOpen && collapsedCrumbs.collapsed.length > 0 && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute left-6 top-8 z-40 min-w-[160px] max-w-[260px] py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-xl text-xs font-mono"
+              >
+                {collapsedCrumbs.collapsed.map((bc) => (
+                  <button
+                    key={bc.fullPath}
+                    type="button"
+                    onClick={() => {
+                      setCollapsedMenuOpen(false);
+                      handlers.onNavigate(tab.id, bc.fullPath);
+                    }}
+                    className="w-full px-2.5 py-1 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-1.5 truncate"
+                    title={bc.fullPath}
+                  >
+                    <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                    <span className="truncate">{bc.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Compact Filter Box (expands smoothly on focus) */}
+        <div className="relative w-24 focus-within:w-36 transition-[width] duration-150 shrink-0">
+          <Search className="w-3 h-3 text-[var(--text-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            ref={filterInputRef}
+            value={tab.filter}
+            onChange={(e) => handlers.onFilterChange(tab.id, e.target.value)}
+            placeholder={t('filterPlaceholder')}
+            className="w-full h-7 pl-6 pr-5 text-xs bg-[var(--bg-input)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-blue-500 rounded-md text-[var(--text-primary)] focus:outline-none transition-colors"
+          />
+          {tab.filter && (
+            <button
+              type="button"
+              onClick={() => handlers.onFilterChange(tab.id, '')}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              title={t('clearFilterTip')}
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center shrink-0">
+          <button
+            onClick={() => handlers.onRefresh(tab.id)}
+            className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+            title={t('refreshTip')}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${tab.loading ? 'animate-spin text-blue-500' : ''}`} />
+          </button>
+          <button
+            onClick={() => handlers.onToggleHidden(tab.id)}
+            className={`h-7 w-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors ${
+              tab.showHidden ? 'text-blue-500 bg-blue-500/10' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+            title={t('toggleHiddenTip')}
+          >
+            {tab.showHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Error Banner */}
+      {tab.error && (
+        <div className="px-3 py-1.5 text-xs bg-rose-500/15 text-rose-600 dark:text-rose-300 border-b border-rose-500/30 shrink-0">
+          {tab.error}
+        </div>
+      )}
+
+      {/* Virtualized Sortable, Resizable & Customizable File Table */}
+      <div
+        ref={scrollRef}
+        onScroll={onScroll}
+        onContextMenu={openPaneContextMenu}
+        className="flex-1 overflow-auto select-none min-h-0"
+      >
+        <table className="w-full text-xs border-collapse table-fixed">
+          <colgroup>
+            <col />
+            {visibleOptionalCols.map((col) => (
+              <col key={col} style={{ width: `${columnConfig.widths[col]}px` }} />
+            ))}
+          </colgroup>
+
+          <thead
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              handlers.onFocusPane();
+              openColumnMenuAt(e.clientX, e.clientY);
+            }}
+            className="sticky top-0 bg-[var(--bg-surface)] text-[var(--text-muted)] z-10 border-b border-[var(--border-subtle)]"
+          >
+            <tr style={{ height: `${headerHeight}px` }}>
+              <th
+                ref={nameThRef}
+                onClick={() => handlers.onSortChange(tab.id, 'name')}
+                style={{ height: `${headerHeight}px`, fontSize: `${headerFontSize}px` }}
+                className="p-0 font-medium text-left cursor-pointer hover:text-[var(--text-primary)] transition-colors relative"
+              >
+                <div className="h-full pl-2.5 pr-2 flex items-center justify-between gap-1">
+                  <span className="flex items-center gap-1 truncate">
+                    <span className="truncate">{t('colName')}</span>
+                    {renderSortIcon('name')}
+                  </span>
+                  {visibleOptionalCols.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        openColumnMenuAt(rect.right - 180, rect.bottom + 4);
+                      }}
+                      className="h-5 w-5 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+                      title={t('columnsBtnTip')}
+                    >
+                      <Columns3 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </th>
+
+              {visibleOptionalCols.map((col, idx) => {
+                const meta = columnMeta[col];
+                const leftCol: OptionalColumnKey | null = idx === 0 ? null : visibleOptionalCols[idx - 1];
+                const isLastCol = idx === visibleOptionalCols.length - 1;
+                const isResizing = resizingCol === col;
+
+                return (
+                  <th
+                    key={col}
+                    onClick={meta.sortKey ? () => handlers.onSortChange(tab.id, meta.sortKey!) : undefined}
+                    style={{ height: `${headerHeight}px`, fontSize: `${headerFontSize}px` }}
+                    className={`p-0 font-medium text-left relative transition-colors ${
+                      meta.sortKey ? 'cursor-pointer hover:text-[var(--text-primary)]' : ''
+                    }`}
+                  >
+                    {/* Left-edge column resize handle */}
+                    <div
+                      onMouseDown={(e) => handleColumnResizeStart(e, leftCol, col)}
+                      onDoubleClick={handleResetColumnWidths}
+                      onClick={(e) => e.stopPropagation()}
+                      title={t('colResizeTip')}
+                      className="group absolute left-0 top-0 bottom-0 w-2 -translate-x-1/2 cursor-col-resize z-20 flex items-center justify-center"
+                    >
+                      <span
+                        className={`w-px h-3.5 rounded-full transition-colors ${
+                          isResizing
+                            ? 'bg-blue-500 h-full w-0.5'
+                            : 'bg-[var(--border-strong)]/60 group-hover:bg-blue-500 group-hover:h-full'
+                        }`}
+                      />
+                    </div>
+
+                    <div
+                      className={`h-full flex items-center justify-between gap-1 ${
+                        isLastCol ? 'pl-2.5 pr-1.5' : 'px-2.5'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1 truncate">
+                        <span className="truncate">{meta.label}</span>
+                        {meta.sortKey && renderSortIcon(meta.sortKey)}
+                      </span>
+
+                      {isLastCol && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            openColumnMenuAt(rect.right - 180, rect.bottom + 4);
+                          }}
+                          className="h-5 w-5 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] opacity-60 hover:opacity-100 shrink-0"
+                          title={t('columnsBtnTip')}
+                        >
+                          <Columns3 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+
+          <tbody>
+            {hasParent && (
+              <tr
+                style={{ height: `${rowHeight}px` }}
+                onDoubleClick={() => handlers.onNavigate(tab.id, parentPath)}
+                onDragOver={(e) => {
+                  if (!e.dataTransfer.types.includes('application/x-tuu-sftp')) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDropRowPath(parentPath);
+                  setDragOver(e.shiftKey ? 'move' : 'copy');
+                }}
+                onDragLeave={() => setDropRowPath((cur) => (cur === parentPath ? null : cur))}
+                onDrop={(e) => handleDropIntoDir(e, parentPath)}
+                className={`cursor-pointer ${
+                  dropRowPath === parentPath
+                    ? 'bg-blue-500/20 ring-1 ring-inset ring-blue-500'
+                    : 'hover:bg-[var(--bg-hover)] text-[var(--text-muted)]'
+                }`}
+              >
+                <td className="py-0.5 pl-2.5 pr-2" colSpan={colCount}>
+                  <div className="flex items-center gap-2 font-mono" style={{ fontSize: `${fontSize}px` }}>
+                    <CornerLeftUp className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span className="font-semibold">..</span>
+                    <span className="font-sans opacity-70" style={{ fontSize: `${Math.max(10, fontSize - 1)}px` }}>
+                      {t('parentDirLabel')}
+                    </span>
+                  </div>
+                </td>
+              </tr>
+            )}
+
+            {topPad > 0 && (
+              <tr style={{ height: `${topPad}px` }} aria-hidden="true">
+                <td colSpan={colCount} />
+              </tr>
+            )}
+
+            {windowEntries.map((entry, localIdx) => (
+              <FileRow
+                key={entry.path}
+                entry={entry}
+                index={startIdx + localIdx}
+                isSelected={selectedSet.has(entry.path)}
+                isDropTarget={entry.isDir && dropRowPath === entry.path}
+                showSize={columnConfig.visible.size}
+                showPerms={columnConfig.visible.perms}
+                showMtime={columnConfig.visible.mtime}
+                fontSize={fontSize}
+                rowHeight={rowHeight}
+                rowHandlers={rowHandlers}
+              />
+            ))}
+
+            {bottomPad > 0 && (
+              <tr style={{ height: `${bottomPad}px` }} aria-hidden="true">
+                <td colSpan={colCount} />
+              </tr>
+            )}
+            {!tab.loading && total === 0 && (
+              <tr>
+                <td colSpan={colCount} className="py-10 text-center text-[var(--text-muted)]">
+                  {t('emptyDir')}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Compact Bottom Pane Status Bar */}
+      <div className="h-6 px-2.5 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-2 shrink-0 select-none">
+        <div className="flex items-center gap-1.5 min-w-0 truncate">
+          <span className="whitespace-nowrap">{t('itemsCount', { total: visibleEntries.length })}</span>
+          {selectedEntries.length > 0 && (
+            <>
+              <span className="opacity-50">·</span>
+              <span className="text-[var(--text-secondary)] truncate">
+                {selectedFileStats.fileCount > 0
+                  ? t('selectedWithSize', {
+                      count: selectedEntries.length,
+                      size: formatBytes(selectedFileStats.bytes),
+                    })
+                  : t('selectedCount', { count: selectedEntries.length })}
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {tab.filter && (
+            <button
+              type="button"
+              onClick={() => handlers.onFilterChange(tab.id, '')}
+              className="px-1.5 py-px rounded bg-blue-500/15 text-blue-600 dark:text-blue-300 hover:bg-blue-500/25 flex items-center gap-1 text-[10px]"
+              title={t('clearFilterTip')}
+            >
+              <span className="max-w-[90px] truncate">{tab.filter}</span>
+              <X className="w-2.5 h-2.5" />
+            </button>
+          )}
+          {tab.showHidden && (
+            <span className="text-[10px] opacity-80 whitespace-nowrap">{t('showingHiddenTag')}</span>
+          )}
+        </div>
+      </div>
+
+      {/* Drop Target Overlay with Live Predicted Route */}
+      {dragOver && !dropRowPath && (
+        <div className="absolute inset-0 bg-blue-500/10 border-2 border-dashed border-blue-500 flex items-center justify-center pointer-events-none z-20">
+          <div className="px-4 py-3 rounded-lg bg-[var(--bg-surface)]/95 border border-blue-500/60 text-xs text-[var(--text-primary)] shadow-xl max-w-md text-center space-y-1.5">
+            <div className="text-sm font-semibold">
+              {dragOver === 'move' ? t('dropTitleMove') : t('dropTitleCopy')} {t('dropInto')}{' '}
+              <span className="font-mono text-blue-600 dark:text-blue-300">
+                {isRemote ? tab.title : t('localTabTitle')}:{tab.path}
+              </span>
+            </div>
+            {predictedBadge && (
+              <div className="flex items-center justify-center gap-1.5">
+                <span className="text-[var(--text-muted)]">{t('predictedRoute')}:</span>
+                <span className={`px-1.5 py-0.5 text-[11px] rounded border ${predictedBadge.className}`}>
+                  {t(predictedBadge.key)}
+                </span>
+              </div>
+            )}
+            <div className="text-[11px] text-[var(--text-muted)]">{t('dropShiftHint')}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Column Customization Menu */}
+      {colMenu && (
+        <div
+          style={{ left: colMenu.x, top: colMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-48 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
+        >
+          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            {t('columnsMenuTitle')}
+          </div>
+          <div className="px-3 py-1 flex items-center justify-between text-[var(--text-muted)] opacity-60 cursor-default">
+            <span>{t('colName')}</span>
+            <Check className="w-3.5 h-3.5" />
+          </div>
+          {OPTIONAL_COLUMN_ORDER.map((col) => {
+            const checked = columnConfig.visible[col];
+            return (
+              <button
+                key={col}
+                type="button"
+                onClick={() => toggleColumnVisibility(col)}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center justify-between"
+              >
+                <span>{columnMeta[col].label}</span>
+                {checked && <Check className="w-3.5 h-3.5 text-blue-500" />}
+              </button>
+            );
+          })}
+          <div className="my-1 border-t border-[var(--border-subtle)]" />
+          <button
+            type="button"
+            onClick={() => {
+              handleResetColumnWidths();
+              setColMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center gap-2"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            <span>{t('columnsResetWidths')}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Floating Context Menu */}
+      {ctxMenu && (
+        <div
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-56 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
+        >
+          {ctxMenu.entry?.isDir && (
+            <button
+              onClick={() => {
+                handlers.onNavigate(tab.id, ctxMenu.entry!.path);
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+            >
+              <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>{t('ctxOpen')}</span>
+            </button>
+          )}
+
+          {selectedEntries.length > 0 && (
+            <>
+              <button
+                onClick={() => {
+                  handlers.onTransferToOpposite(tab, selectedEntries, 'copy');
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <span>{t('ctxCopyToOther')}</span>
+                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F5</span>
+              </button>
+              <button
+                onClick={() => {
+                  handlers.onTransferToOpposite(tab, selectedEntries, 'move');
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>{t('ctxMoveToOther')}</span>
+                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F6</span>
+              </button>
+            </>
+          )}
+
+          {ctxMenu.entry && !ctxMenu.entry.isDir && (
+            <>
+              <button
+                onClick={() => {
+                  handlers.onEditFile(tab, ctxMenu.entry!);
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              >
+                <FileCode2 className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+                <span>{t('ctxEditLocal')}</span>
+                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F4</span>
+              </button>
+              <button
+                onClick={() => {
+                  handlers.onOpenWith(tab, ctxMenu.entry!);
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              >
+                <AppWindow className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <span>{t('ctxOpenWith')}</span>
+              </button>
+            </>
+          )}
+
+          {ctxMenu.entry && (
+            <>
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              <button
+                onClick={() => {
+                  handlers.onCopyPath(ctxMenu.entry!.path);
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              >
+                <Copy className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                <span>{t('ctxCopyPath')}</span>
+              </button>
+              <button
+                onClick={() => {
+                  handlers.onRename(tab, ctxMenu.entry!);
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                <span>{t('ctxRename')}</span>
+                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F2</span>
+              </button>
+              <button
+                onClick={() => {
+                  handlers.onRemove(tab, selectedEntries.length > 0 ? selectedEntries : [ctxMenu.entry!]);
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center gap-2"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('ctxDelete')}</span>
+                <span className="ml-auto text-[10px] font-mono opacity-75">Del</span>
+              </button>
+            </>
+          )}
+
+          {hasEntryOrSelectionActions && <div className="my-1 border-t border-[var(--border-subtle)]" />}
+
+          <button
+            onClick={() => {
+              handlers.onCreateFile(tab);
+              setCtxMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+          >
+            <FilePlus className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            <span>{t('ctxNewFile')}</span>
+          </button>
+          <button
+            onClick={() => {
+              handlers.onMkdir(tab);
+              setCtxMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+          >
+            <FolderPlus className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            <span>{t('ctxNewFolder')}</span>
+            <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F7</span>
+          </button>
+          <div className="my-1 border-t border-[var(--border-subtle)]" />
+          <button
+            onClick={() => {
+              handlers.onSelectionChange(
+                tab.id,
+                visibleEntries.map((e) => e.path),
+                visibleEntries.length > 0 ? 0 : -1,
+              );
+              setCtxMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+          >
+            <span className="w-3.5 text-center font-mono text-[10px] text-[var(--text-muted)] shrink-0">A</span>
+            <span>{t('ctxSelectAll')}</span>
+            <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+A</span>
+          </button>
+          <button
+            onClick={() => {
+              handlers.onRefresh(tab.id);
+              setCtxMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            <span>{t('ctxRefresh')}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const FilePane = React.memo(FilePaneInner);

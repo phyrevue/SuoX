@@ -1,0 +1,462 @@
+package vfs
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/pkg/sftp"
+)
+
+// RemoteHashFunc runs a remote SHA-256 command over SSH Exec if available.
+type RemoteHashFunc func(ctx context.Context, remotePath string) (string, error)
+
+// RemoteFileIDFunc returns a canonical "dev:ino" identifier for an existing remote path via SSH Exec if available.
+type RemoteFileIDFunc func(ctx context.Context, remotePath string) (string, error)
+
+type SftpFS struct {
+	id           string
+	namespace    string
+	client       *sftp.Client
+	remoteHash   RemoteHashFunc
+	remoteFileID RemoteFileIDFunc
+}
+
+func NewSftpFS(siteID string, client *sftp.Client, remoteHash RemoteHashFunc) *SftpFS {
+	return &SftpFS{
+		id:         "sftp:" + siteID,
+		client:     client,
+		remoteHash: remoteHash,
+	}
+}
+
+func (s *SftpFS) SetRemoteFileIDFunc(fn RemoteFileIDFunc) {
+	s.remoteFileID = fn
+}
+
+// FileID returns the remote filesystem identity for a file when Exec supports it.
+func (s *SftpFS) FileID(ctx context.Context, p string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if s.remoteFileID == nil {
+		return "", ErrUnsupported
+	}
+	return s.remoteFileID(ctx, s.CleanPath(p))
+}
+
+// SetNamespace identifies the remote account independently of its saved site ID.
+// It must be set before the filesystem is shared with callers.
+func (s *SftpFS) SetNamespace(namespace string) {
+	s.namespace = namespace
+}
+
+func (s *SftpFS) ID() string         { return s.id }
+func (s *SftpFS) Kind() EndpointKind { return EndpointSFTP }
+func (s *SftpFS) CleanPath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	return path.Clean(p)
+}
+func (s *SftpFS) Join(elem ...string) string   { return path.Join(elem...) }
+func (s *SftpFS) Dir(p string) string          { return path.Dir(p) }
+func (s *SftpFS) Base(p string) string         { return path.Base(p) }
+func (s *SftpFS) SupportsRemoteFullHash() bool { return s.remoteHash != nil }
+
+func mapSftpErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrNotFound
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return ErrPermission
+	}
+	if errors.Is(err, os.ErrExist) {
+		return ErrAlreadyExists
+	}
+	var statusErr *sftp.StatusError
+	if errors.As(err, &statusErr) {
+		switch statusErr.FxCode() {
+		case sftp.ErrSSHFxNoSuchFile:
+			return ErrNotFound
+		case sftp.ErrSSHFxPermissionDenied:
+			return ErrPermission
+		case sftp.ErrSSHFxOpUnsupported:
+			return ErrUnsupported
+		case sftp.ErrSSHFxFailure:
+			return ErrGenericFailure
+		}
+	}
+	return err
+}
+
+func (s *SftpFS) List(ctx context.Context, dir string) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir = s.CleanPath(dir)
+	infos, err := s.client.ReadDir(dir)
+	if err != nil {
+		return nil, mapSftpErr(err)
+	}
+	entries := make([]Entry, 0, len(infos))
+	for _, info := range infos {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fullPath := path.Join(dir, info.Name())
+		isSymlink := info.Mode()&os.ModeSymlink != 0
+		entry := Entry{
+			Name:        info.Name(),
+			Path:        fullPath,
+			IsDir:       info.IsDir(),
+			IsSymlink:   isSymlink,
+			Size:        info.Size(),
+			Mode:        uint32(info.Mode()),
+			ModTimeUnix: info.ModTime().Unix(),
+		}
+		if isSymlink {
+			if target, err := s.client.ReadLink(fullPath); err == nil {
+				entry.LinkTarget = target
+			}
+			if st, err := s.client.Stat(fullPath); err == nil {
+				entry.IsDir = st.IsDir()
+				entry.Size = st.Size()
+			}
+		}
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return entries[i].Name < entries[j].Name
+	})
+	return entries, nil
+}
+
+func (s *SftpFS) Stat(ctx context.Context, p string) (Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return Entry{}, err
+	}
+	p = s.CleanPath(p)
+	linfo, err := s.client.Lstat(p)
+	if err != nil {
+		return Entry{}, mapSftpErr(err)
+	}
+	isSymlink := linfo.Mode()&os.ModeSymlink != 0
+	entry := Entry{
+		Name:        path.Base(p),
+		Path:        p,
+		IsDir:       linfo.IsDir(),
+		IsSymlink:   isSymlink,
+		Size:        linfo.Size(),
+		Mode:        uint32(linfo.Mode()),
+		ModTimeUnix: linfo.ModTime().Unix(),
+	}
+	if isSymlink {
+		if target, err := s.client.ReadLink(p); err == nil {
+			entry.LinkTarget = target
+		}
+		if st, err := s.client.Stat(p); err == nil {
+			entry.IsDir = st.IsDir()
+			entry.Size = st.Size()
+		}
+	}
+	return entry, nil
+}
+
+func (s *SftpFS) RealPath(ctx context.Context, p string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	clean := s.CleanPath(p)
+	if resolved, err := s.client.RealPath(clean); err == nil && resolved != "" {
+		return path.Clean(resolved), nil
+	}
+	// Walk upward to resolve the deepest existing ancestor via SFTP SSH_FXP_REALPATH.
+	var suffix []string
+	cur := clean
+	for {
+		parent := path.Dir(cur)
+		if parent == cur {
+			break
+		}
+		suffix = append([]string{path.Base(cur)}, suffix...)
+		cur = parent
+		if resolved, err := s.client.RealPath(cur); err == nil && resolved != "" {
+			parts := append([]string{path.Clean(resolved)}, suffix...)
+			return path.Join(parts...), nil
+		}
+	}
+	return clean, nil
+}
+
+func (s *SftpFS) SameFile(ctx context.Context, pathA, pathB string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	cleanA := s.CleanPath(pathA)
+	cleanB := s.CleanPath(pathB)
+	if cleanA == cleanB {
+		return true, nil
+	}
+	realA, errA := s.RealPath(ctx, cleanA)
+	realB, errB := s.RealPath(ctx, cleanB)
+	if errA == nil && errB == nil && realA == realB {
+		return true, nil
+	}
+	// When SSH Exec is available, also check real remote (dev:ino) to catch hard-linked aliases.
+	if s.remoteFileID != nil {
+		idA, eA := s.remoteFileID(ctx, cleanA)
+		idB, eB := s.remoteFileID(ctx, cleanB)
+		if eA == nil && eB == nil && idA != "" && idA == idB {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *SftpFS) MkdirAll(ctx context.Context, p string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return mapSftpErr(s.client.MkdirAll(s.CleanPath(p)))
+}
+
+func (s *SftpFS) Remove(ctx context.Context, p string, recursive bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p = s.CleanPath(p)
+	if !recursive {
+		err := s.client.Remove(p)
+		if err != nil {
+			// Try RemoveDirectory if it's an empty directory.
+			if dirErr := s.client.RemoveDirectory(p); dirErr == nil {
+				return nil
+			}
+		}
+		return mapSftpErr(err)
+	}
+	return mapSftpErr(s.removeRecursive(ctx, p))
+}
+
+func (s *SftpFS) removeRecursive(ctx context.Context, p string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := s.client.Lstat(p)
+	if err != nil {
+		return err
+	}
+	// Do not follow symlinks when deleting recursively.
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return s.client.Remove(p)
+	}
+	entries, err := s.client.ReadDir(p)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := s.removeRecursive(ctx, path.Join(p, e.Name())); err != nil {
+			return err
+		}
+	}
+	return s.client.RemoveDirectory(p)
+}
+
+func (s *SftpFS) Rename(ctx context.Context, oldPath, newPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return mapSftpErr(s.client.Rename(s.CleanPath(oldPath), s.CleanPath(newPath)))
+}
+
+func (s *SftpFS) RenameNoReplace(ctx context.Context, oldPath, newPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	newPath = s.CleanPath(newPath)
+	if _, err := s.client.Lstat(newPath); err == nil {
+		return ErrAlreadyExists
+	}
+	return mapSftpErr(s.client.Rename(s.CleanPath(oldPath), newPath))
+}
+
+func (s *SftpFS) AtomicReplace(ctx context.Context, oldPath, newPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := s.client.PosixRename(s.CleanPath(oldPath), s.CleanPath(newPath))
+	if err != nil {
+		var statusErr *sftp.StatusError
+		if errors.As(err, &statusErr) && statusErr.FxCode() == sftp.ErrSSHFxOpUnsupported {
+			return ErrUnsupported
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "unsupported") || strings.Contains(strings.ToLower(err.Error()), "extension") {
+			return ErrUnsupported
+		}
+		return mapSftpErr(err)
+	}
+	return nil
+}
+
+// ctxFile makes blocking pkg/sftp I/O respond to context cancellation: the
+// operation runs in a goroutine; cancellation first closes the file handle and,
+// if the connection is black-holed, escalates to closing the whole SFTP client
+// so the pending request unblocks instead of hanging until TCP timeout.
+type ctxFile struct {
+	f     *sftp.File
+	ctx   context.Context
+	abort func()
+}
+
+type ioResult struct {
+	n   int
+	err error
+}
+
+func (c *ctxFile) await(op func() (int, error)) (int, error) {
+	ch := make(chan ioResult, 1)
+	go func() {
+		n, err := op()
+		ch <- ioResult{n, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.n, r.err
+	case <-c.ctx.Done():
+		go func() { _ = c.f.Close() }()
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			if c.abort != nil {
+				c.abort()
+			}
+			<-ch
+		}
+		return 0, c.ctx.Err()
+	}
+}
+
+func (c *ctxFile) Read(p []byte) (int, error) {
+	return c.await(func() (int, error) { return c.f.Read(p) })
+}
+
+func (c *ctxFile) ReadAt(p []byte, off int64) (int, error) {
+	return c.await(func() (int, error) { return c.f.ReadAt(p, off) })
+}
+
+func (c *ctxFile) WriteAt(p []byte, off int64) (int, error) {
+	return c.await(func() (int, error) { return c.f.WriteAt(p, off) })
+}
+
+func (c *ctxFile) Close() error { return c.f.Close() }
+
+// SFTP v3 has no fsync opcode; durability relies on the server flushing at Close.
+func (c *ctxFile) Sync() error { return nil }
+
+func (s *SftpFS) OpenRead(ctx context.Context, p string, offset int64) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f, err := s.client.Open(s.CleanPath(p))
+	if err != nil {
+		return nil, mapSftpErr(err)
+	}
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			_ = f.Close()
+			return nil, mapSftpErr(err)
+		}
+	}
+	return &ctxFile{f: f, ctx: ctx, abort: func() { _ = s.client.Close() }}, nil
+}
+
+func (s *SftpFS) OpenWriteAt(ctx context.Context, p string, perm os.FileMode) (WriteAtCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p = s.CleanPath(p)
+	f, err := s.client.OpenFile(p, os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		return nil, mapSftpErr(err)
+	}
+	if perm != 0 {
+		_ = s.client.Chmod(p, perm.Perm())
+	}
+	return &ctxFile{f: f, ctx: ctx, abort: func() { _ = s.client.Close() }}, nil
+}
+
+func (s *SftpFS) Truncate(ctx context.Context, p string, size int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return mapSftpErr(s.client.Truncate(s.CleanPath(p), size))
+}
+
+func (s *SftpFS) SampleHash(ctx context.Context, p string, size int64) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	f, err := s.client.Open(s.CleanPath(p))
+	if err != nil {
+		return "", mapSftpErr(err)
+	}
+	defer f.Close()
+	if size < 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return "", mapSftpErr(err)
+		}
+		size = info.Size()
+	}
+	return ComputeSampleHashFromReaderAt(&ctxFile{f: f, ctx: ctx, abort: func() { _ = s.client.Close() }}, size)
+}
+
+func (s *SftpFS) FullHash(ctx context.Context, p string) (string, error) {
+	p = s.CleanPath(p)
+	if digest, err := s.RemoteFullHash(ctx, p); err == nil {
+		return digest, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// SFTP-only sequential readback full SHA-256 verification.
+	f, err := s.client.Open(p)
+	if err != nil {
+		return "", mapSftpErr(err)
+	}
+	defer f.Close()
+	return ComputeFullHashFromReader(ctx, &ctxFile{f: f, ctx: ctx, abort: func() { _ = s.client.Close() }})
+}
+
+// ForceClose tears down the SFTP subsystem so workers blocked on a dead
+// connection unblock immediately; the pool keepalive then reconnects.
+func (s *SftpFS) ForceClose() {
+	_ = s.client.Close()
+}
+
+func (s *SftpFS) RemoteFullHash(ctx context.Context, p string) (string, error) {
+	if s.remoteHash == nil {
+		return "", ErrUnsupported
+	}
+	digest, err := s.remoteHash(ctx, s.CleanPath(p))
+	if err != nil {
+		return "", err
+	}
+	if decoded, err := hex.DecodeString(digest); err != nil || len(decoded) != 32 {
+		return "", errors.New("invalid remote SHA-256 digest")
+	}
+	return strings.ToLower(digest), nil
+}

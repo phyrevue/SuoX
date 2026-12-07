@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createLatestRequests } from '../src/utils/latestRequest.ts';
+import { selectableSyncEntries, selectedSyncEntries } from '../src/utils/syncSelection.ts';
+import { buildBreadcrumbs, collapseBreadcrumbs } from '../src/utils/breadcrumbs.ts';
+import { DEFAULT_COLUMN_CONFIG, resizeColumnPair } from '../src/utils/columns.ts';
+import { classifyFileIcon } from '../src/utils/fileIcon.ts';
+import { hasFileExtension } from '../src/utils/format.ts';
+
+test('late directory success or error cannot displace newer navigation', async () => {
+  const requests = createLatestRequests();
+  const { promise: oldListing, resolve: resolveOld } = Promise.withResolvers();
+  const { promise: oldError, reject: rejectOld } = Promise.withResolvers();
+  const applied = [];
+  const go = async (key, response) => {
+    const isLatest = requests.start(key);
+    try {
+      const listing = await response;
+      if (isLatest()) applied.push(listing);
+    } catch (error) {
+      if (isLatest()) applied.push(error.message);
+    }
+  };
+  const first = go('left', oldListing);
+  const second = go('left', oldError);
+  await go('right', Promise.resolve('right contents'));
+  await go('left', Promise.resolve('latest left contents'));
+  resolveOld('stale directory');
+  rejectOld(new Error('stale error'));
+  await Promise.all([first, second]);
+  assert.deepEqual(applied, ['right contents', 'latest left contents']);
+
+  const { promise: orphan, resolve: finishClosedTab } = Promise.withResolvers();
+  const closedTab = go('closed', orphan);
+  requests.invalidate('closed');
+  finishClosedTab('closed tab');
+  await closedTab;
+  assert.equal(applied.length, 2);
+});
+
+test('sync submits only checked files allowed by the chosen direction', () => {
+  const entries = [
+    { relPath: 'left.txt', status: 'left_only' },
+    { relPath: 'right.txt', status: 'right_newer' },
+    { relPath: 'conflict.txt', status: 'different' },
+    { relPath: 'same.txt', status: 'same' },
+    { relPath: 'folder', status: 'left_only', isDir: true },
+  ];
+  assert.deepEqual(selectableSyncEntries(entries, 'left_to_right').map((entry) => entry.relPath), ['left.txt', 'conflict.txt']);
+  assert.deepEqual(selectedSyncEntries(entries, 'left_to_right', new Set(['conflict.txt', 'right.txt', 'same.txt'])), [entries[2]]);
+  assert.deepEqual(selectedSyncEntries(entries, 'bidirectional', new Set(['right.txt', 'conflict.txt', 'folder'])), [entries[1]]);
+  assert.deepEqual(selectedSyncEntries(entries, 'right_to_left', new Set()), []);
+});
+
+test('long breadcrumbs collapse middle segments while keeping root and current folder', () => {
+  const crumbs = buildBreadcrumbs('/data/home/researcher/run/project/workspace');
+  const wide = collapseBreadcrumbs(crumbs, 640);
+  assert.equal(wide.collapsed.length, 0);
+  assert.equal(wide.leading.length, crumbs.length);
+
+  const narrow = collapseBreadcrumbs(crumbs, 220);
+  assert.equal(narrow.leading.length, 1);
+  assert.equal(narrow.leading[0].fullPath, '/');
+  assert.ok(narrow.collapsed.length > 0);
+  assert.equal(narrow.trailing[narrow.trailing.length - 1].label, 'workspace');
+});
+
+test('column resizing preserves adjacent sum and respects min/max bounds', () => {
+  const start = { ...DEFAULT_COLUMN_CONFIG.widths };
+  const resizedMid = resizeColumnPair(start, 'size', 'perms', 20, 260);
+  assert.equal(resizedMid.size, start.size + 20);
+  assert.equal(resizedMid.perms, start.perms - 20);
+
+  const resizedFromName = resizeColumnPair(start, null, 'size', -30, 260);
+  assert.equal(resizedFromName.size, start.size + 30);
+  assert.equal(resizedFromName.perms, start.perms);
+
+  const clamped = resizeColumnPair(start, null, 'size', -500, 140);
+  assert.equal(clamped.size, start.size + 20);
+});
+
+test('file icon classifier distinguishes common formats and special files', () => {
+  assert.equal(classifyFileIcon({ name: 'config.predict.toml', isDir: false }).kind, 'config');
+  assert.equal(classifyFileIcon({ name: 'transfer.example.json', isDir: false }).kind, 'json');
+  assert.equal(classifyFileIcon({ name: 'gpu_status_all.sh', isDir: false }).kind, 'shell');
+  assert.equal(classifyFileIcon({ name: 'model.safetensors', isDir: false }).kind, 'model');
+  assert.equal(classifyFileIcon({ name: 'README.md', isDir: false }).kind, 'markdown');
+  assert.equal(classifyFileIcon({ name: 'archive.tar.gz', isDir: false }).kind, 'archive');
+  assert.equal(classifyFileIcon({ name: '.git', isDir: true }).kind, 'folder-git');
+  assert.equal(classifyFileIcon({ name: 'run_bin', isDir: false, mode: 0o755 }).kind, 'executable');
+});
+
+test('hasFileExtension detects extensionless files and dotfiles accurately', () => {
+  assert.equal(hasFileExtension('config.toml'), true);
+  assert.equal(hasFileExtension('job.err'), true);
+  assert.equal(hasFileExtension('archive.tar.gz'), true);
+  assert.equal(hasFileExtension('.env.local'), true);
+  assert.equal(hasFileExtension('Makefile'), false);
+  assert.equal(hasFileExtension('README'), false);
+  assert.equal(hasFileExtension('output_data'), false);
+  assert.equal(hasFileExtension('.bashrc'), false);
+  assert.equal(hasFileExtension('trailing.'), false);
+});

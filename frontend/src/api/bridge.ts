@@ -1,0 +1,145 @@
+import type {
+  BootstrapInfo,
+  CompareRequest,
+  CompareSummary,
+  ConnectResult,
+  DiffEntry,
+  EditEvent,
+  EditSessionInfo,
+  EditorCandidate,
+  EnqueueRequest,
+  Entry,
+  ProgressEvent,
+  ReconnectEvent,
+  RouteDecision,
+  Site,
+  SyncDirection,
+  TransferItem,
+  TransferTask,
+} from '../types/models';
+
+interface WailsAppBindings {
+  GetBootstrapInfo: () => Promise<BootstrapInfo>;
+  UnlockVault: (masterPassword: string) => Promise<void>;
+  ListSites: () => Promise<Site[]>;
+  SaveSite: (site: Site, secret: string) => Promise<Site>;
+  DeleteSite: (siteID: string) => Promise<void>;
+  ImportSSHConfig: () => Promise<Site[]>;
+  ConnectSite: (siteID: string, secretOverride: string) => Promise<ConnectResult>;
+  TrustHostKey: (knownHostLine: string) => Promise<void>;
+  DisconnectSite: (siteID: string) => Promise<void>;
+  ListDir: (endpointID: string, dirPath: string) => Promise<Entry[]>;
+  MakeDir: (endpointID: string, parentDir: string, name: string) => Promise<void>;
+  CreateFile: (endpointID: string, parentDir: string, name: string) => Promise<void>;
+  RenamePath: (endpointID: string, oldPath: string, newName: string) => Promise<void>;
+  RemovePath: (endpointID: string, targetPath: string, recursive: boolean) => Promise<void>;
+  EnqueueTransfer: (req: EnqueueRequest) => Promise<TransferTask>;
+  ListTasks: () => Promise<TransferTask[]>;
+  ListTaskItems: (taskID: string) => Promise<TransferItem[]>;
+  PauseTask: (taskID: string) => Promise<void>;
+  ResumeTask: (taskID: string) => Promise<void>;
+  CancelTask: (taskID: string) => Promise<void>;
+  DeleteTask: (taskID: string) => Promise<void>;
+  ClearFinishedTasks: () => Promise<void>;
+  OpenRemoteEdit: (endpointID: string, remotePath: string, editorCmd: string) => Promise<EditSessionInfo>;
+  ListEditSessions: () => Promise<EditSessionInfo[]>;
+  StopEditSession: (sessionID: string) => Promise<void>;
+  DetectEditors: () => Promise<EditorCandidate[]>;
+  CompareDirectories: (req: CompareRequest) => Promise<CompareSummary>;
+  ExecuteSyncPlan: (
+    leftEndpoint: string,
+    leftDir: string,
+    rightEndpoint: string,
+    rightDir: string,
+    direction: SyncDirection,
+    entries: DiffEntry[],
+  ) => Promise<TransferTask[]>;
+  PredictTransferRoute: (srcEndpoint: string, dstEndpoint: string) => Promise<RouteDecision>;
+}
+
+declare global {
+  interface Window {
+    go?: {
+      main?: {
+        App?: WailsAppBindings;
+      };
+    };
+    runtime?: {
+      EventsOn: (eventName: string, cb: (...args: unknown[]) => void) => () => void;
+    };
+  }
+}
+
+function app(): WailsAppBindings {
+  const b = window.go?.main?.App;
+  if (!b) {
+    throw new Error('Wails runtime bridge unavailable (launch via suox or wails dev)');
+  }
+  return b;
+}
+
+export const api = {
+  getBootstrapInfo: () => app().GetBootstrapInfo(),
+  unlockVault: (masterPassword: string) => app().UnlockVault(masterPassword),
+  listSites: () => app().ListSites(),
+  saveSite: (site: Site, secret: string) => app().SaveSite(site, secret),
+  deleteSite: (siteID: string) => app().DeleteSite(siteID),
+  importSSHConfig: () => app().ImportSSHConfig(),
+  connectSite: (siteID: string, secretOverride = '') => app().ConnectSite(siteID, secretOverride),
+  trustHostKey: (knownHostLine: string) => app().TrustHostKey(knownHostLine),
+  disconnectSite: (siteID: string) => app().DisconnectSite(siteID),
+  listDir: (endpointID: string, dirPath: string) => app().ListDir(endpointID, dirPath),
+  makeDir: (endpointID: string, parentDir: string, name: string) => app().MakeDir(endpointID, parentDir, name),
+  createFile: (endpointID: string, parentDir: string, name: string) => app().CreateFile(endpointID, parentDir, name),
+  renamePath: (endpointID: string, oldPath: string, newName: string) => app().RenamePath(endpointID, oldPath, newName),
+  removePath: (endpointID: string, targetPath: string, recursive: boolean) => app().RemovePath(endpointID, targetPath, recursive),
+  enqueueTransfer: (req: EnqueueRequest) => app().EnqueueTransfer(req),
+  listTasks: () => app().ListTasks(),
+  listTaskItems: (taskID: string) => app().ListTaskItems(taskID),
+  pauseTask: (taskID: string) => app().PauseTask(taskID),
+  resumeTask: (taskID: string) => app().ResumeTask(taskID),
+  cancelTask: (taskID: string) => app().CancelTask(taskID),
+  deleteTask: (taskID: string) => app().DeleteTask(taskID),
+  clearFinishedTasks: () => app().ClearFinishedTasks(),
+  openRemoteEdit: (endpointID: string, remotePath: string, editorCmd = '') =>
+    app().OpenRemoteEdit(endpointID, remotePath, editorCmd),
+  listEditSessions: () => app().ListEditSessions(),
+  stopEditSession: (sessionID: string) => app().StopEditSession(sessionID),
+  detectEditors: () => app().DetectEditors(),
+  compareDirectories: (req: CompareRequest) => app().CompareDirectories(req),
+  executeSyncPlan: (
+    leftEndpoint: string,
+    leftDir: string,
+    rightEndpoint: string,
+    rightDir: string,
+    direction: SyncDirection,
+    entries: DiffEntry[],
+  ) => app().ExecuteSyncPlan(leftEndpoint, leftDir, rightEndpoint, rightDir, direction, entries),
+  predictTransferRoute: (srcEndpoint: string, dstEndpoint: string) =>
+    app().PredictTransferRoute(srcEndpoint, dstEndpoint),
+
+  onTransferProgress: (cb: (ev: ProgressEvent) => void): (() => void) => {
+    if (!window.runtime?.EventsOn) {
+      return () => {};
+    }
+    return window.runtime.EventsOn('transfer:progress', (data: unknown) => {
+      cb(data as ProgressEvent);
+    });
+  },
+  onEditEvent: (cb: (ev: EditEvent) => void): (() => void) => {
+    if (!window.runtime?.EventsOn) {
+      return () => {};
+    }
+    return window.runtime.EventsOn('edit:event', (data: unknown) => {
+      cb(data as EditEvent);
+    });
+  },
+  onSiteReconnected: (cb: (ev: ReconnectEvent) => void): (() => void) => {
+    if (!window.runtime?.EventsOn) {
+      return () => {};
+    }
+    return window.runtime.EventsOn('site:reconnected', (data: unknown) => {
+      cb(data as ReconnectEvent);
+    });
+  },
+};

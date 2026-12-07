@@ -1,0 +1,347 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, HardDrive, KeyRound, Search, Server, ShieldAlert, Trash2, X } from 'lucide-react';
+import type { HostKeyError, Site } from '../types/models';
+import { useModalA11y } from '../utils/useModalA11y';
+import { useI18n } from '../i18n';
+
+const dialogClass =
+  'w-full bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-2xl p-4 space-y-3 text-[var(--text-primary)]';
+
+export const InputDialog: React.FC<{
+  title: string;
+  placeholder: string;
+  initialValue?: string;
+  selectStem?: boolean;
+  onConfirm: (value: string) => void;
+  onCancel: () => void;
+}> = ({ title, placeholder, initialValue = '', selectStem = false, onConfirm, onCancel }) => {
+  const { t } = useI18n();
+  const [val, setVal] = useState(initialValue);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const containerRef = useRef<HTMLFormElement>(null);
+  useModalA11y(containerRef, onCancel);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    if (selectStem && initialValue) {
+      const dot = initialValue.lastIndexOf('.');
+      if (dot > 0) {
+        el.setSelectionRange(0, dot);
+        return;
+      }
+    }
+    el.select();
+  }, [initialValue, selectStem]);
+
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center z-50 p-4"
+      style={{ backgroundColor: 'var(--bg-overlay)' }}
+      onClick={onCancel}
+    >
+      <form
+        ref={containerRef}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (val.trim()) onConfirm(val.trim());
+        }}
+        className={`max-w-md ${dialogClass}`}
+      >
+        <div className="flex items-center justify-between text-sm font-semibold">
+          <span>{title}</span>
+          <button type="button" onClick={onCancel} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <input
+          ref={inputRef}
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          placeholder={placeholder}
+          className="w-full px-3 py-1.5 text-xs font-mono rounded bg-[var(--bg-input)] border border-[var(--border-strong)] focus:outline-none focus:border-blue-500"
+        />
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-3 py-1 text-xs rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:opacity-90"
+          >
+            {t('dlgCancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={!val.trim()}
+            className="px-4 py-1 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40"
+          >
+            {t('dlgConfirm')}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+export const ConfirmDeleteDialog: React.FC<{
+  names: string[];
+  onConfirm: () => void;
+  onCancel: () => void;
+}> = ({ names, onConfirm, onCancel }) => {
+  const { t } = useI18n();
+  const containerRef = useRef<HTMLDivElement>(null);
+  useModalA11y(containerRef, onCancel);
+
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center z-50 p-4"
+      style={{ backgroundColor: 'var(--bg-overlay)' }}
+      onClick={onCancel}
+    >
+      <div ref={containerRef} onClick={(e) => e.stopPropagation()} className={`max-w-md ${dialogClass}`}>
+        <div className="flex items-center gap-2 text-sm font-semibold text-rose-600 dark:text-rose-400">
+          <Trash2 className="w-4 h-4" />
+          <span>{t('dlgDeleteTitle')}</span>
+        </div>
+        <p className="text-xs text-[var(--text-secondary)]">{t('dlgDeleteMsg', { count: names.length })}</p>
+        <div className="max-h-28 overflow-auto p-2 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-muted)] space-y-0.5">
+          {names.slice(0, 12).map((n) => (
+            <div key={n} className="truncate">
+              {n}
+            </div>
+          ))}
+          {names.length > 12 && <div>... (+{names.length - 12})</div>}
+        </div>
+        <div className="flex justify-end gap-2">
+          <button
+            autoFocus
+            onClick={onCancel}
+            className="px-3 py-1 text-xs rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:opacity-90"
+          >
+            {t('dlgCancel')}
+          </button>
+          <button onClick={onConfirm} className="px-4 py-1 text-xs rounded bg-rose-600 hover:bg-rose-500 text-white">
+            {t('dlgDeleteConfirm')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const HostKeyDialog: React.FC<{
+  prompt: HostKeyError;
+  onTrust: () => void;
+  onCancel: () => void;
+}> = ({ prompt, onTrust, onCancel }) => {
+  const { t } = useI18n();
+  const containerRef = useRef<HTMLDivElement>(null);
+  useModalA11y(containerRef, onCancel);
+  const isMismatch = prompt.status === 'mismatch';
+
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center z-50 p-4"
+      style={{ backgroundColor: 'var(--bg-overlay)' }}
+    >
+      <div ref={containerRef} className={`max-w-lg ${dialogClass}`}>
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          {isMismatch ? (
+            <>
+              <ShieldAlert className="w-5 h-5 text-rose-500" />
+              <span className="text-rose-600 dark:text-rose-400">{t('hkMismatchTitle')}</span>
+            </>
+          ) : (
+            <>
+              <AlertTriangle className="w-5 h-5 text-amber-500" />
+              <span>{t('hkUntrustedTitle')}</span>
+            </>
+          )}
+        </div>
+
+        <div className="text-xs text-[var(--text-secondary)] space-y-2 bg-[var(--bg-canvas)] p-3 rounded border border-[var(--border-subtle)] font-mono">
+          <div>
+            {t('hkHost')}: {prompt.host}:{prompt.port}
+          </div>
+          <div>
+            {t('hkAlgo')}: {prompt.keyType}
+          </div>
+          <div className="break-all text-amber-600 dark:text-amber-300">SHA-256: {prompt.fingerprint}</div>
+        </div>
+
+        <p className="text-xs text-[var(--text-muted)]">{isMismatch ? t('hkMismatchDesc') : t('hkUntrustedDesc')}</p>
+
+        <div className="flex justify-end gap-2">
+          <button
+            onClick={onCancel}
+            className="px-3 py-1 text-xs rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:opacity-90"
+          >
+            {t('dlgCancel')}
+          </button>
+          {!isMismatch && (
+            <button onClick={onTrust} className="px-4 py-1 text-xs rounded bg-emerald-600 hover:bg-emerald-500 text-white">
+              {t('hkTrustBtn')}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const VaultUnlockModal: React.FC<{
+  hasVaultFile: boolean;
+  onUnlock: (password: string) => Promise<void>;
+  onSkip: () => void;
+}> = ({ hasVaultFile, onUnlock, onSkip }) => {
+  const { t } = useI18n();
+  const [pwd, setPwd] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const containerRef = useRef<HTMLFormElement>(null);
+  useModalA11y(containerRef, onSkip);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pwd) return;
+    setBusy(true);
+    setErr('');
+    try {
+      await onUnlock(pwd);
+    } catch (e2) {
+      setErr(String(e2));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center z-50 p-4"
+      style={{ backgroundColor: 'var(--bg-overlay)' }}
+    >
+      <form ref={containerRef} onSubmit={submit} className={`max-w-md ${dialogClass}`}>
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <KeyRound className="w-4 h-4 text-amber-500" />
+          {hasVaultFile ? t('vaultUnlockTitle') : t('vaultInitTitle')}
+        </div>
+        <p className="text-xs text-[var(--text-muted)]">{t('vaultDesc')}</p>
+        <input
+          type="password"
+          autoFocus
+          value={pwd}
+          onChange={(e) => setPwd(e.target.value)}
+          placeholder={hasVaultFile ? t('vaultPhUnlock') : t('vaultPhInit')}
+          className="w-full px-3 py-1.5 text-xs rounded bg-[var(--bg-input)] border border-[var(--border-strong)] focus:outline-none focus:border-blue-500"
+        />
+        {err && <div className="text-xs text-rose-500">{err}</div>}
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onSkip}
+            className="px-3 py-1 text-xs rounded bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            {t('vaultSkip')}
+          </button>
+          <button
+            type="submit"
+            disabled={busy || !pwd}
+            className="px-4 py-1 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+          >
+            {busy ? t('vaultBusy') : hasVaultFile ? t('vaultBtnUnlock') : t('vaultBtnInit')}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+export const CommandPalette: React.FC<{
+  sites: Site[];
+  activeSide: 'left' | 'right';
+  onClose: () => void;
+  onOpenLocal: () => void;
+  onConnectSite: (site: Site) => void;
+  onOpenSiteManager: () => void;
+}> = ({ sites, activeSide, onClose, onOpenLocal, onConnectSite, onOpenSiteManager }) => {
+  const { t } = useI18n();
+  const [q, setQ] = useState('');
+  const containerRef = useRef<HTMLDivElement>(null);
+  useModalA11y(containerRef, onClose);
+  const needle = q.trim().toLowerCase();
+  const filtered = sites.filter(
+    (s) =>
+      s.name.toLowerCase().includes(needle) ||
+      s.host.toLowerCase().includes(needle) ||
+      s.username.toLowerCase().includes(needle),
+  );
+
+  return (
+    <div
+      className="fixed inset-0 flex items-start justify-center pt-24 z-50 p-4"
+      style={{ backgroundColor: 'var(--bg-overlay)' }}
+      onClick={onClose}
+    >
+      <div
+        ref={containerRef}
+        className="w-full max-w-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-2xl overflow-hidden text-[var(--text-primary)]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--border-subtle)]">
+          <Search className="w-4 h-4 text-[var(--text-muted)]" />
+          <input
+            autoFocus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={activeSide === 'left' ? t('palettePlaceholderLeft') : t('palettePlaceholderRight')}
+            className="flex-1 bg-transparent text-xs focus:outline-none"
+          />
+          <button onClick={onClose} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="max-h-72 overflow-auto divide-y divide-[var(--border-subtle)] text-xs">
+          <button
+            onClick={() => {
+              onOpenLocal();
+              onClose();
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left"
+          >
+            <HardDrive className="w-4 h-4 text-blue-500" />
+            <span>{t('paletteNewLocal')}</span>
+          </button>
+          <button
+            onClick={() => {
+              onClose();
+              onOpenSiteManager();
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left text-[var(--text-secondary)]"
+          >
+            <Server className="w-4 h-4 text-emerald-500" />
+            <span>{t('paletteOpenSM')}</span>
+          </button>
+          {filtered.map((s) => (
+            <button
+              key={s.id}
+              onClick={() => {
+                onConnectSite(s);
+                onClose();
+              }}
+              className="w-full px-3 py-2 flex items-center justify-between hover:bg-blue-500/15 text-left"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Server className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span className="font-medium truncate">{s.name}</span>
+              </div>
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {s.username}@{s.host}:{s.port}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

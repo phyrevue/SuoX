@@ -1,0 +1,539 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"tuu-sftp/internal/core/auth"
+	"tuu-sftp/internal/core/edit"
+	sshpool "tuu-sftp/internal/core/ssh"
+	"tuu-sftp/internal/core/store"
+	syncdiff "tuu-sftp/internal/core/sync"
+	"tuu-sftp/internal/core/transfer"
+	"tuu-sftp/internal/core/vfs"
+)
+
+type App struct {
+	ctx         context.Context
+	db          *store.DB
+	creds       *auth.CredentialStore
+	pool        *sshpool.Pool
+	localFS     *vfs.LocalFS
+	queue       *transfer.Queue
+	s2sProvider *transfer.PoolS2SProvider
+	editMgr     *edit.Manager
+	initErr     error
+}
+
+func NewApp() *App {
+	return &App{
+		localFS: vfs.NewLocalFS(),
+	}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+
+	cfgDir, err := os.UserConfigDir()
+	if err != nil || cfgDir == "" {
+		home, _ := os.UserHomeDir()
+		cfgDir = filepath.Join(home, ".config")
+	}
+	// Keep the original storage path so SuoX can open existing profiles, tasks and vaults.
+	appDir := filepath.Join(cfgDir, "tuu-sftp")
+	_ = os.MkdirAll(appDir, 0o700)
+
+	db, err := store.Open(filepath.Join(appDir, "tuu-sftp.db"))
+	if err != nil {
+		a.initErr = err
+		return
+	}
+	a.db = db
+	a.creds = auth.NewCredentialStore(appDir)
+	kh := sshpool.NewKnownHostsManager("")
+	a.pool = sshpool.NewPool(a.creds, kh)
+	a.queue = transfer.NewQueue(a.db, a.resolveEndpoint, func(ev transfer.ProgressEvent) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "transfer:progress", ev)
+		}
+	})
+	a.s2sProvider = transfer.NewPoolS2SProvider(a.pool, a.db, a.creds.Get)
+	a.queue.SetS2SProvider(a.s2sProvider)
+	_ = a.queue.ReconcileStaleTasksOnStartup()
+	a.editMgr = edit.NewManager("", a.resolveEndpoint, func(ev edit.EditEvent) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "edit:event", ev)
+		}
+	})
+	a.pool.SetOnDisconnect(func(siteID string) {
+		if a.queue != nil {
+			a.queue.SuspendTasksForEndpoint("sftp:" + siteID)
+		}
+		a.s2sProvider.RevokePasswordSite(siteID)
+	})
+	a.pool.SetOnReconnect(func(siteID string) {
+		resumed := 0
+		if a.queue != nil {
+			resumed = a.queue.ResumeTasksForEndpoint("sftp:" + siteID)
+		}
+		a.recoverInterruptedEdits("sftp:" + siteID)
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "site:reconnected", reconnectEvent{SiteID: siteID, Resumed: resumed})
+		}
+	})
+}
+
+func (a *App) domReady(ctx context.Context) {
+	a.ctx = ctx
+	clearWindowMaxSizeConstraint(windowMinWidth, windowMinHeight)
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	if a.editMgr != nil {
+		a.editMgr.CloseAll()
+	}
+	if a.pool != nil {
+		a.pool.CloseAll()
+	}
+	if a.db != nil {
+		_ = a.db.Close()
+	}
+}
+
+func (a *App) resolveEndpoint(endpointID string) (transfer.EndpointInfo, error) {
+	if endpointID == "" || endpointID == "local" {
+		return transfer.EndpointInfo{FS: a.localFS}, nil
+	}
+	if a.pool == nil || a.db == nil {
+		return transfer.EndpointInfo{}, errors.New("application not initialized")
+	}
+	siteID := strings.TrimPrefix(endpointID, "sftp:")
+	sess, ok := a.pool.Get(siteID)
+	if !ok {
+		return transfer.EndpointInfo{}, fmt.Errorf("site %s is not connected", siteID)
+	}
+	policy, err := a.db.GetSite(siteID)
+	if err != nil {
+		return transfer.EndpointInfo{}, fmt.Errorf("load transfer policy for site %s: %w", siteID, err)
+	}
+	site := sess.Site
+	site.ConservativeMove = policy.ConservativeMove
+	return transfer.EndpointInfo{FS: sess.FS, Site: site}, nil
+}
+
+type reconnectEvent struct {
+	SiteID  string `json:"siteID"`
+	Resumed int    `json:"resumed"`
+}
+
+type BootstrapInfo struct {
+	HomeDir       string               `json:"homeDir"`
+	VaultMode     auth.BackendMode     `json:"vaultMode"`
+	VaultUnlocked bool                 `json:"vaultUnlocked"`
+	HasVaultFile  bool                 `json:"hasVaultFile"`
+	Sites         []store.Site         `json:"sites"`
+	Tasks         []store.TransferTask `json:"tasks"`
+	InitError     string               `json:"initError,omitempty"`
+}
+
+func (a *App) GetBootstrapInfo() BootstrapInfo {
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		home = "/"
+	}
+	info := BootstrapInfo{
+		HomeDir: home,
+		Sites:   []store.Site{},
+		Tasks:   []store.TransferTask{},
+	}
+	if a.initErr != nil {
+		info.InitError = a.initErr.Error()
+		return info
+	}
+	if a.creds != nil {
+		info.VaultMode = a.creds.Mode()
+		info.VaultUnlocked = a.creds.IsUnlocked()
+		info.HasVaultFile = a.creds.HasVaultFile()
+	}
+	if a.db != nil {
+		if sites, err := a.db.ListSites(); err == nil {
+			info.Sites = sites
+		}
+		if tasks, err := a.db.ListTasks(); err == nil {
+			for i := range tasks {
+				if a.queue != nil {
+					tasks[i].Running = a.queue.IsRunning(tasks[i].ID)
+				}
+			}
+			info.Tasks = tasks
+		}
+	}
+	return info
+}
+
+func (a *App) UnlockVault(masterPassword string) error {
+	if a.creds == nil {
+		return errors.New("credential store unavailable")
+	}
+	return a.creds.UnlockVault(masterPassword)
+}
+
+func (a *App) ListSites() ([]store.Site, error) {
+	if a.db == nil {
+		return nil, errors.New("database not initialized")
+	}
+	return a.db.ListSites()
+}
+
+func (a *App) SaveSite(site store.Site, secret string) (store.Site, error) {
+	if a.db == nil {
+		return store.Site{}, errors.New("database not initialized")
+	}
+	previous, _ := a.db.GetSite(site.ID)
+	saved, err := a.db.UpsertSite(site)
+	if err != nil {
+		return store.Site{}, err
+	}
+	if a.s2sProvider != nil && !saved.AllowS2SEphemeralKey {
+		a.s2sProvider.RevokeSite(saved.ID)
+	}
+	if a.s2sProvider != nil && (previous.S2SPasswordInitiatorID != saved.S2SPasswordInitiatorID ||
+		previous.Host != saved.Host || previous.Port != saved.Port || previous.Username != saved.Username ||
+		previous.AuthType != saved.AuthType || secret != "") {
+		a.s2sProvider.RevokePasswordSite(saved.ID)
+	}
+	if secret != "" && a.creds != nil {
+		if err := a.creds.Set(saved.ID, secret); err != nil {
+			return saved, fmt.Errorf("site saved, but failed to save secret: %w", err)
+		}
+	}
+	return saved, nil
+}
+
+func (a *App) DeleteSite(siteID string) error {
+	if a.db == nil {
+		return errors.New("database not initialized")
+	}
+	// Remove the credential first so a failure leaves the site intact and retryable.
+	if a.creds != nil && a.creds.IsUnlocked() {
+		if err := a.creds.Delete(siteID); err != nil {
+			return fmt.Errorf("delete stored credential: %w", err)
+		}
+	}
+	if err := a.db.DeleteSite(siteID); err != nil {
+		return err
+	}
+	if a.s2sProvider != nil {
+		a.s2sProvider.RevokePasswordSite(siteID)
+	}
+	if a.pool != nil {
+		a.pool.Disconnect(siteID)
+	}
+	return nil
+}
+
+func (a *App) ImportSSHConfig() ([]store.Site, error) {
+	if a.db == nil {
+		return nil, errors.New("database not initialized")
+	}
+	parsed, err := sshpool.ParseSSHConfig("")
+	if err != nil {
+		return nil, err
+	}
+	existing, _ := a.db.ListSites()
+	seen := make(map[string]bool, len(existing))
+	for _, s := range existing {
+		seen[fmt.Sprintf("%s@%s:%d", s.Username, s.Host, s.Port)] = true
+	}
+	imported := make([]store.Site, 0)
+	for _, s := range parsed {
+		key := fmt.Sprintf("%s@%s:%d", s.Username, s.Host, s.Port)
+		if seen[key] {
+			continue
+		}
+		saved, err := a.db.UpsertSite(s)
+		if err == nil {
+			imported = append(imported, saved)
+			seen[key] = true
+		}
+	}
+	return imported, nil
+}
+
+type ConnectResult struct {
+	Connected     bool                  `json:"connected"`
+	EndpointID    string                `json:"endpointId,omitempty"`
+	InitialDir    string                `json:"initialDir,omitempty"`
+	ExecSupported bool                  `json:"execSupported"`
+	RemoteHashCmd string                `json:"remoteHashCmd,omitempty"`
+	HostKeyPrompt *sshpool.HostKeyError `json:"hostKeyPrompt,omitempty"`
+	Error         string                `json:"error,omitempty"`
+}
+
+func (a *App) ConnectSite(siteID string, secretOverride string) ConnectResult {
+	if a.db == nil || a.pool == nil {
+		return ConnectResult{Error: "application not initialized"}
+	}
+	site, err := a.db.GetSite(siteID)
+	if err != nil {
+		return ConnectResult{Error: err.Error()}
+	}
+	sess, err := a.pool.Connect(a.ctx, site, secretOverride)
+	if err != nil {
+		var hkErr *sshpool.HostKeyError
+		if errors.As(err, &hkErr) {
+			return ConnectResult{HostKeyPrompt: hkErr}
+		}
+		return ConnectResult{Error: err.Error()}
+	}
+	initDir := site.DefaultRemoteDir
+	if initDir == "" {
+		if pwd, err := sess.SFTP.Getwd(); err == nil && pwd != "" {
+			initDir = pwd
+		} else {
+			initDir = "/"
+		}
+	}
+	a.recoverInterruptedEdits(sess.FS.ID())
+	return ConnectResult{
+		Connected:     true,
+		EndpointID:    sess.FS.ID(),
+		InitialDir:    initDir,
+		ExecSupported: sess.ExecSupported,
+		RemoteHashCmd: sess.RemoteHashCmd,
+	}
+}
+
+func (a *App) TrustHostKey(knownHostLine string) error {
+	if a.pool == nil {
+		return errors.New("pool not initialized")
+	}
+	return a.pool.KnownHosts().TrustHostLine(knownHostLine)
+}
+
+func (a *App) DisconnectSite(siteID string) {
+	if a.pool != nil {
+		a.pool.Disconnect(siteID)
+	}
+}
+
+func (a *App) ListDir(endpointID, dirPath string) ([]vfs.Entry, error) {
+	ep, err := a.resolveEndpoint(endpointID)
+	if err != nil {
+		return nil, err
+	}
+	return ep.FS.List(a.ctx, dirPath)
+}
+
+// singleName rejects anything that is not exactly one path component, so the
+// mkdir/rename entry points can never address a location outside the given directory.
+func singleName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		return fmt.Errorf("invalid name %q: must be a single path component", name)
+	}
+	return nil
+}
+
+func (a *App) MakeDir(endpointID, parentDir, name string) error {
+	if err := singleName(name); err != nil {
+		return err
+	}
+	ep, err := a.resolveEndpoint(endpointID)
+	if err != nil {
+		return err
+	}
+	return ep.FS.MkdirAll(a.ctx, ep.FS.Join(parentDir, name))
+}
+
+func (a *App) CreateFile(endpointID, parentDir, name string) error {
+	if err := singleName(name); err != nil {
+		return err
+	}
+	ep, err := a.resolveEndpoint(endpointID)
+	if err != nil {
+		return err
+	}
+	target := ep.FS.Join(parentDir, name)
+	if _, err := ep.FS.Stat(a.ctx, target); err == nil {
+		return vfs.ErrAlreadyExists
+	} else if !errors.Is(err, vfs.ErrNotFound) {
+		return err
+	}
+	w, err := ep.FS.OpenWriteAt(a.ctx, target, 0o644)
+	if err != nil {
+		return err
+	}
+	return w.Close()
+}
+
+func (a *App) RenamePath(endpointID, oldPath, newName string) error {
+	if err := singleName(newName); err != nil {
+		return err
+	}
+	ep, err := a.resolveEndpoint(endpointID)
+	if err != nil {
+		return err
+	}
+	newPath := ep.FS.Join(ep.FS.Dir(oldPath), newName)
+	return ep.FS.RenameNoReplace(a.ctx, oldPath, newPath)
+}
+
+func (a *App) RemovePath(endpointID, targetPath string, recursive bool) error {
+	ep, err := a.resolveEndpoint(endpointID)
+	if err != nil {
+		return err
+	}
+	return ep.FS.Remove(a.ctx, targetPath, recursive)
+}
+
+func (a *App) EnqueueTransfer(req transfer.EnqueueRequest) (store.TransferTask, error) {
+	if a.queue == nil {
+		return store.TransferTask{}, errors.New("transfer queue not initialized")
+	}
+	return a.queue.Enqueue(a.ctx, req)
+}
+
+func (a *App) ListTasks() ([]store.TransferTask, error) {
+	if a.db == nil {
+		return nil, errors.New("database not initialized")
+	}
+	tasks, err := a.db.ListTasks()
+	if err != nil {
+		return nil, err
+	}
+	if a.queue != nil {
+		for i := range tasks {
+			tasks[i].Running = a.queue.IsRunning(tasks[i].ID)
+		}
+	}
+	return tasks, nil
+}
+
+func (a *App) ListTaskItems(taskID string) ([]store.TransferItem, error) {
+	if a.db == nil {
+		return nil, errors.New("database not initialized")
+	}
+	return a.db.ListItemsByTask(taskID)
+}
+
+func (a *App) PauseTask(taskID string) error {
+	if a.queue == nil {
+		return errors.New("transfer queue not initialized")
+	}
+	return a.queue.PauseTask(taskID)
+}
+
+func (a *App) ResumeTask(taskID string) error {
+	if a.queue == nil {
+		return errors.New("transfer queue not initialized")
+	}
+	return a.queue.ResumeTask(taskID)
+}
+
+func (a *App) CancelTask(taskID string) error {
+	if a.queue == nil {
+		return errors.New("transfer queue not initialized")
+	}
+	return a.queue.CancelTask(taskID)
+}
+
+func (a *App) DeleteTask(taskID string) error {
+	if a.db == nil {
+		return errors.New("database not initialized")
+	}
+	return a.db.DeleteTask(taskID)
+}
+
+func (a *App) ClearFinishedTasks() error {
+	if a.db == nil {
+		return errors.New("database not initialized")
+	}
+	return a.db.ClearFinishedTasks()
+}
+
+// recoverInterruptedEdits reconciles edit-upload residue in the background so
+// connecting is never blocked by remote cleanup.
+func (a *App) recoverInterruptedEdits(endpointID string) {
+	if a.editMgr == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		a.editMgr.RecoverCrashedEdits(ctx, endpointID)
+	}()
+}
+
+func (a *App) OpenRemoteEdit(endpointID, remotePath, editorCmd string) (edit.SessionInfo, error) {
+	if a.editMgr == nil {
+		return edit.SessionInfo{}, errors.New("edit manager not initialized")
+	}
+	return a.editMgr.OpenRemoteFile(a.ctx, endpointID, remotePath, editorCmd)
+}
+
+func (a *App) ListEditSessions() []edit.SessionInfo {
+	if a.editMgr == nil {
+		return nil
+	}
+	return a.editMgr.ListSessions()
+}
+
+func (a *App) StopEditSession(sessionID string) {
+	if a.editMgr != nil {
+		a.editMgr.StopSession(sessionID)
+	}
+}
+
+func (a *App) DetectEditors() []edit.EditorCandidate {
+	return edit.DetectLocalEditors()
+}
+
+func (a *App) CompareDirectories(req syncdiff.CompareRequest) (syncdiff.CompareSummary, error) {
+	return syncdiff.CompareDirs(a.ctx, a.resolveEndpoint, req)
+}
+
+func (a *App) ExecuteSyncPlan(
+	leftEndpoint, leftDir, rightEndpoint, rightDir string,
+	direction syncdiff.SyncDirection,
+	entries []syncdiff.DiffEntry,
+) ([]store.TransferTask, error) {
+	if a.queue == nil {
+		return nil, errors.New("transfer queue not initialized")
+	}
+	reqs := syncdiff.BuildSyncPlan(leftEndpoint, leftDir, rightEndpoint, rightDir, direction, entries)
+	tasks := make([]store.TransferTask, 0, len(reqs))
+	for _, r := range reqs {
+		t, err := a.queue.Enqueue(a.ctx, r)
+		if err != nil {
+			return tasks, err
+		}
+		tasks = append(tasks, t)
+	}
+	return tasks, nil
+}
+
+func (a *App) PredictTransferRoute(srcEndpoint, dstEndpoint string) transfer.S2SRouteDecision {
+	if srcEndpoint == "" || srcEndpoint == "local" {
+		if dstEndpoint == "" || dstEndpoint == "local" {
+			return transfer.S2SRouteDecision{RouteMode: store.RouteLocal, Reason: "Local filesystem"}
+		}
+		return transfer.S2SRouteDecision{RouteMode: store.RouteSFTP, Reason: "Local <-> Remote pipelined SFTP"}
+	}
+	if dstEndpoint == "" || dstEndpoint == "local" {
+		return transfer.S2SRouteDecision{RouteMode: store.RouteSFTP, Reason: "Remote <-> Local pipelined SFTP"}
+	}
+	if srcEndpoint == dstEndpoint {
+		return transfer.S2SRouteDecision{RouteMode: store.RouteSameHost, Reason: "Same-host pure rename / two-phase commit"}
+	}
+	if a.s2sProvider != nil {
+		return a.s2sProvider.Probe(a.ctx, store.TaskCopy, srcEndpoint, dstEndpoint)
+	}
+	return transfer.S2SRouteDecision{RouteMode: store.RouteRelay, Reason: "Local in-memory streaming relay"}
+}

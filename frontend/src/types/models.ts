@@ -1,0 +1,244 @@
+export type AuthType = 'password' | 'key' | 'agent';
+
+export interface Site {
+  id: string;
+  name: string;
+  groupName: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: AuthType;
+  keyPath: string;
+  defaultRemoteDir: string;
+  allowS2SEphemeralKey: boolean;
+  s2sPasswordInitiatorId?: string;
+  conservativeMove: boolean;
+  sftpCopyFullHash: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface Entry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  linkTarget?: string;
+  size: number;
+  mode: number;
+  modTimeUnix: number;
+}
+
+export type TaskKind = 'copy' | 'move';
+export type ConflictPolicy = 'resume' | 'overwrite' | 'skip' | 'rename';
+export type RouteMode = 'local' | 'sftp' | 'same_host' | 's2s_push' | 's2s_pull' | 'relay';
+export type ItemState =
+  | 'pending'
+  | 'transferring'
+  | 'verifying'
+  | 'committing'
+  | 'target_committed'
+  | 'quarantining_source'
+  | 'deleting_source'
+  | 'done'
+  | 'completed_source_retained'
+  | 'completed_source_changed'
+  | 'paused'
+  | 'failed'
+  | 'canceled';
+
+export interface TransferTask {
+  id: string;
+  kind: TaskKind;
+  srcEndpoint: string;
+  dstEndpoint: string;
+  srcPath: string;
+  dstPath: string;
+  isDir: boolean;
+  conflictPolicy: ConflictPolicy;
+  routeMode: RouteMode;
+  state: ItemState;
+  totalBytes: number;
+  transferredBytes: number;
+  errorMsg: string;
+  running?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TransferItem {
+  id: string;
+  taskId: string;
+  relPath: string;
+  srcPath: string;
+  dstPath: string;
+  isDir: boolean;
+  skipped: boolean;
+  stagePath: string;
+  backupPath: string;
+  quarantinePath: string;
+  state: ItemState;
+  verifyMode: string;
+  sourceSize: number;
+  sourceMtime: number;
+  sourceSampleHash: string;
+  expectedDigest: string;
+  committedOffset: number;
+  conflictPolicy: ConflictPolicy;
+  routeMode: RouteMode;
+  errorMsg: string;
+  updatedAt: number;
+}
+
+export interface ProgressEvent {
+  taskId: string;
+  itemId?: string;
+  state: ItemState;
+  routeMode: RouteMode;
+  transferredBytes: number;
+  totalBytes: number;
+  bytesPerSec: number;
+  message?: string;
+}
+
+export interface HostKeyError {
+  status: 'untrusted' | 'mismatch';
+  host: string;
+  port: number;
+  keyType: string;
+  fingerprint: string;
+  authorizedKey: string;
+  knownHostLine: string;
+}
+
+export interface ConnectResult {
+  connected: boolean;
+  endpointId?: string;
+  initialDir?: string;
+  execSupported: boolean;
+  remoteHashCmd?: string;
+  hostKeyPrompt?: HostKeyError;
+  error?: string;
+}
+
+export interface BootstrapInfo {
+  homeDir: string;
+  vaultMode: 'system_keyring' | 'local_vault' | '';
+  vaultUnlocked: boolean;
+  hasVaultFile: boolean;
+  sites: Site[];
+  tasks: TransferTask[];
+  initError?: string;
+}
+
+export interface EnqueueRequest {
+  kind: TaskKind;
+  srcEndpoint: string;
+  dstEndpoint: string;
+  srcPath: string;
+  dstDir: string;
+  conflictPolicy: ConflictPolicy;
+}
+
+export type SortKey = 'name' | 'size' | 'mtime';
+
+export interface PaneTab {
+  id: string;
+  title: string;
+  endpointId: string; // "local" or "sftp:<siteID>"
+  siteId?: string;
+  path: string;
+  history: string[];
+  historyIndex: number;
+  entries: Entry[];
+  loading: boolean;
+  error?: string;
+  showHidden: boolean;
+  filter: string;
+  sortBy: SortKey;
+  sortAsc: boolean;
+  selectedPaths: string[];
+  focusedIndex: number;
+}
+
+export interface EditSessionInfo {
+  id: string;
+  endpointId: string;
+  remotePath: string;
+  localPath: string;
+  lastSyncAt: number;
+  syncCount: number;
+}
+
+export interface EditorCandidate {
+  name: string;
+  command: string;
+  category?: 'editor' | 'app';
+}
+
+export interface EditEvent {
+  sessionId: string;
+  endpointId: string;
+  remotePath: string;
+  localPath: string;
+  status: 'opened' | 'syncing' | 'synced' | 'error' | 'closed';
+  message?: string;
+  updatedAt: number;
+}
+
+export interface ReconnectEvent {
+  siteID: string;
+  resumed: number;
+}
+
+export type DiffStatus = 'same' | 'left_only' | 'right_only' | 'left_newer' | 'right_newer' | 'different';
+export type SyncDirection = 'left_to_right' | 'right_to_left' | 'bidirectional';
+
+export interface DiffEntry {
+  relPath: string;
+  isDir: boolean;
+  typeConflict: boolean;
+  status: DiffStatus;
+  leftPath?: string;
+  rightPath?: string;
+  leftSize: number;
+  rightSize: number;
+  leftModTime: number;
+  rightModTime: number;
+  suggestedAction: string;
+}
+
+export interface CompareRequest {
+  leftEndpoint: string;
+  leftDir: string;
+  rightEndpoint: string;
+  rightDir: string;
+  recursive: boolean;
+  includeHidden: boolean;
+  compareHash?: boolean;
+}
+
+export interface CompareSummary {
+  total: number;
+  same: number;
+  leftOnly: number;
+  rightOnly: number;
+  leftNewer: number;
+  rightNewer: number;
+  different: number;
+  entries: DiffEntry[];
+}
+
+export interface RouteDecision {
+  routeMode: RouteMode;
+  reason: string;
+}
+
+export type ThemeName = 'dark' | 'light' | 'catppuccin' | 'nord';
+
+export type OptionalColumnKey = 'size' | 'perms' | 'mtime';
+
+export interface TableColumnConfig {
+  visible: Record<OptionalColumnKey, boolean>;
+  widths: Record<OptionalColumnKey, number>;
+}

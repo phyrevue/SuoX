@@ -1,0 +1,795 @@
+package transfer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"tuu-sftp/internal/core/store"
+	"tuu-sftp/internal/core/vfs"
+)
+
+// S2SProvider decouples Queue from live SSH sessions so Phase 2 routing and concurrency can be tested cleanly.
+type S2SProvider interface {
+	Probe(ctx context.Context, kind store.TaskKind, srcEndpoint, dstEndpoint string) S2SRouteDecision
+	Open(ctx context.Context, kind store.TaskKind, taskID string, mode store.RouteMode, srcEndpoint, dstEndpoint string) (S2STransport, error)
+}
+
+type Queue struct {
+	db      *store.DB
+	engine  *Engine
+	resolve FSResolver
+	s2s     S2SProvider
+
+	mu         sync.Mutex
+	cancels    map[string]context.CancelFunc
+	reasons    map[string]store.ItemState // StatePaused or StateCanceled
+	doneChans  map[string]chan struct{}
+	autoResume map[string]map[string]bool // endpointID -> set of taskIDs suspended on disconnect
+	onEvent    func(ProgressEvent)
+}
+
+func NewQueue(db *store.DB, resolve FSResolver, onEvent func(ProgressEvent)) *Queue {
+	q := &Queue{
+		db:         db,
+		resolve:    resolve,
+		cancels:    make(map[string]context.CancelFunc),
+		reasons:    make(map[string]store.ItemState),
+		doneChans:  make(map[string]chan struct{}),
+		autoResume: make(map[string]map[string]bool),
+		onEvent:    onEvent,
+	}
+	q.engine = NewEngine(db, resolve, onEvent)
+	return q
+}
+
+func (q *Queue) IsRunning(taskID string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	_, ok := q.cancels[taskID]
+	return ok
+}
+
+// ReconcileStaleTasksOnStartup transitions any persisted in-flight transfer_tasks rows (e.g. "transferring")
+// with no active worker goroutine to "paused" so the UI immediately offers a direct Resume action,
+// while preserving transfer_items states for exact crash-window recovery.
+func (q *Queue) ReconcileStaleTasksOnStartup() error {
+	tasks, err := q.db.ListTasks()
+	if err != nil {
+		return err
+	}
+	for _, t := range tasks {
+		if t.State.IsTerminal() || t.State == store.StatePaused || t.State == store.StateFailed {
+			continue
+		}
+		if q.IsRunning(t.ID) {
+			continue
+		}
+		t.State = store.StatePaused
+		if t.ErrorMsg == "" {
+			t.ErrorMsg = "Interrupted on previous exit; click Resume to continue from checkpoint"
+		}
+		if err := q.db.UpdateTask(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SuspendTasksForEndpoint pauses running tasks referencing endpointID when a connection drops
+// and marks them for automatic resume upon reconnection.
+func (q *Queue) SuspendTasksForEndpoint(endpointID string) {
+	tasks, err := q.db.ListTasks()
+	if err != nil {
+		return
+	}
+	for _, t := range tasks {
+		if t.SrcEndpoint != endpointID && t.DstEndpoint != endpointID {
+			continue
+		}
+		if q.IsRunning(t.ID) {
+			q.mu.Lock()
+			if q.autoResume[endpointID] == nil {
+				q.autoResume[endpointID] = make(map[string]bool)
+			}
+			q.autoResume[endpointID][t.ID] = true
+			q.mu.Unlock()
+			_ = q.PauseTask(t.ID)
+		}
+	}
+}
+
+// ResumeTasksForEndpoint resumes tasks suspended due to disconnect (plus any network-interrupted
+// non-terminal tasks for that endpoint that are not running) once the SSH session reconnects.
+func (q *Queue) ResumeTasksForEndpoint(endpointID string) int {
+	q.mu.Lock()
+	toResume := make(map[string]bool)
+	for id := range q.autoResume[endpointID] {
+		toResume[id] = true
+	}
+	delete(q.autoResume, endpointID)
+	q.mu.Unlock()
+
+	// Also pick up stale non-terminal tasks left in active state (e.g. transferring) for this endpoint.
+	if tasks, err := q.db.ListTasks(); err == nil {
+		for _, t := range tasks {
+			if t.SrcEndpoint != endpointID && t.DstEndpoint != endpointID {
+				continue
+			}
+			if !t.State.IsTerminal() && t.State != store.StatePaused && !q.IsRunning(t.ID) {
+				toResume[t.ID] = true
+			}
+		}
+	}
+
+	resumed := 0
+	for id := range toResume {
+		if err := q.ResumeTask(id); err == nil {
+			resumed++
+		}
+	}
+	return resumed
+}
+
+func (q *Queue) SetS2SProvider(provider S2SProvider) {
+	q.mu.Lock()
+	q.s2s = provider
+	q.mu.Unlock()
+}
+
+func (q *Queue) Engine() *Engine {
+	return q.engine
+}
+
+type EnqueueRequest struct {
+	Kind           store.TaskKind       `json:"kind"`
+	SrcEndpoint    string               `json:"srcEndpoint"`
+	DstEndpoint    string               `json:"dstEndpoint"`
+	SrcPath        string               `json:"srcPath"`
+	DstDir         string               `json:"dstDir"`
+	ConflictPolicy store.ConflictPolicy `json:"conflictPolicy"`
+}
+
+func isSubPath(parent, child string) bool {
+	if parent == "/" {
+		return child != "/"
+	}
+	return strings.HasPrefix(child, parent+"/")
+}
+
+func (q *Queue) Enqueue(ctx context.Context, req EnqueueRequest) (store.TransferTask, error) {
+	srcEp, err := q.resolve(req.SrcEndpoint)
+	if err != nil {
+		return store.TransferTask{}, err
+	}
+	dstEp, err := q.resolve(req.DstEndpoint)
+	if err != nil {
+		return store.TransferTask{}, err
+	}
+
+	srcStat, err := srcEp.FS.Stat(ctx, req.SrcPath)
+	if err != nil {
+		return store.TransferTask{}, fmt.Errorf("stat source: %w", err)
+	}
+
+	policy := req.ConflictPolicy
+	if policy == "" {
+		policy = store.ConflictResume
+	}
+
+	srcClean := srcEp.FS.CleanPath(srcStat.Path)
+	dstRoot := dstEp.FS.CleanPath(dstEp.FS.Join(req.DstDir, srcEp.FS.Base(srcClean)))
+
+	// Same-endpoint self-path, symlink-alias, hardlink-alias, and canonical ancestor-path protection.
+	if vfs.SharesNamespace(srcEp.FS, dstEp.FS) {
+		same, _ := srcEp.FS.SameFile(ctx, srcClean, dstRoot)
+		srcReal, srcRealErr := srcEp.FS.RealPath(ctx, srcClean)
+		dstReal, dstRealErr := dstEp.FS.RealPath(ctx, dstRoot)
+		if !same && srcRealErr == nil && dstRealErr == nil && srcReal == dstReal {
+			same = true
+		}
+		if same {
+			if req.Kind == store.TaskCopy && policy == store.ConflictRename {
+				dstRoot = q.engine.findAvailableName(ctx, dstEp.FS, dstRoot)
+			} else {
+				return store.TransferTask{}, ErrSameSourceAndTarget
+			}
+		} else if srcStat.IsDir {
+			if isSubPath(srcClean, dstRoot) || (srcRealErr == nil && dstRealErr == nil && isSubPath(srcReal, dstReal)) {
+				return store.TransferTask{}, ErrTargetInsideSource
+			}
+		}
+	}
+
+	routeMode := store.RouteSFTP
+	if srcEp.FS.Kind() == vfs.EndpointLocal && dstEp.FS.Kind() == vfs.EndpointLocal {
+		routeMode = store.RouteLocal
+	} else if srcEp.FS.ID() == dstEp.FS.ID() {
+		routeMode = store.RouteSameHost
+	} else if srcEp.FS.Kind() == vfs.EndpointSFTP && dstEp.FS.Kind() == vfs.EndpointSFTP {
+		routeMode = store.RouteRelay
+		q.mu.Lock()
+		provider := q.s2s
+		q.mu.Unlock()
+		if provider != nil {
+			dec := provider.Probe(ctx, req.Kind, req.SrcEndpoint, req.DstEndpoint)
+			routeMode = dec.RouteMode
+		}
+	}
+
+	taskID := uuid.NewString()
+
+	var items []store.TransferItem
+	var totalBytes int64
+
+	if !srcStat.IsDir {
+		itemID := uuid.NewString()
+		items = append(items, store.TransferItem{
+			ID:             itemID,
+			TaskID:         taskID,
+			RelPath:        srcStat.Name,
+			SrcPath:        srcClean,
+			DstPath:        dstRoot,
+			IsDir:          false,
+			State:          store.StatePending,
+			SourceSize:     srcStat.Size,
+			ConflictPolicy: policy,
+			RouteMode:      routeMode,
+		})
+		totalBytes = srcStat.Size
+	} else {
+		// Always enqueue the root target directory so empty directories are created faithfully.
+		items = append(items, store.TransferItem{
+			ID:             uuid.NewString(),
+			TaskID:         taskID,
+			RelPath:        ".",
+			SrcPath:        srcClean,
+			DstPath:        dstRoot,
+			IsDir:          true,
+			State:          store.StatePending,
+			ConflictPolicy: policy,
+			RouteMode:      routeMode,
+		})
+		scanned, bytesSum, err := q.scanDir(ctx, srcEp.FS, dstEp.FS, taskID, srcClean, dstRoot, "", policy, routeMode)
+		if err != nil {
+			return store.TransferTask{}, err
+		}
+		items = append(items, scanned...)
+		totalBytes = bytesSum
+	}
+
+	task := store.TransferTask{
+		ID:             taskID,
+		Kind:           req.Kind,
+		SrcEndpoint:    req.SrcEndpoint,
+		DstEndpoint:    req.DstEndpoint,
+		SrcPath:        srcClean,
+		DstPath:        dstRoot,
+		IsDir:          srcStat.IsDir,
+		ConflictPolicy: policy,
+		RouteMode:      routeMode,
+		State:          store.StatePending,
+		TotalBytes:     totalBytes,
+	}
+
+	if err := q.db.CreateTaskWithItems(task, items); err != nil {
+		return store.TransferTask{}, err
+	}
+
+	q.startTaskAsync(task.ID)
+	return task, nil
+}
+
+// safeEntryName rejects names that could escape the transfer target even after
+// dependency-level normalization (e.g. Windows separators surviving path.Base).
+func safeEntryName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	return !strings.ContainsAny(name, "/\\\x00")
+}
+
+func (q *Queue) scanDir(
+	ctx context.Context,
+	srcFS, dstFS vfs.FileSystem,
+	taskID, srcDir, dstDir, relPrefix string,
+	policy store.ConflictPolicy,
+	route store.RouteMode,
+) ([]store.TransferItem, int64, error) {
+	entries, err := srcFS.List(ctx, srcDir)
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []store.TransferItem
+	var total int64
+	for _, ent := range entries {
+		if !safeEntryName(ent.Name) {
+			return nil, 0, fmt.Errorf("refusing unsafe entry name %q in listing of %q", ent.Name, srcDir)
+		}
+		rel := ent.Name
+		if relPrefix != "" {
+			rel = relPrefix + "/" + ent.Name
+		}
+		// Never follow directory symlinks during recursive traversal to prevent cycles.
+		if ent.IsDir && !ent.IsSymlink {
+			subDst := dstFS.Join(dstDir, ent.Name)
+			if !isSubPath(dstDir, dstFS.CleanPath(subDst)) {
+				return nil, 0, fmt.Errorf("refusing target %q outside destination directory %q", subDst, dstDir)
+			}
+			// Explicitly record every subdirectory so nested empty directories are created too.
+			out = append(out, store.TransferItem{
+				ID:             uuid.NewString(),
+				TaskID:         taskID,
+				RelPath:        rel,
+				SrcPath:        ent.Path,
+				DstPath:        subDst,
+				IsDir:          true,
+				State:          store.StatePending,
+				ConflictPolicy: policy,
+				RouteMode:      route,
+			})
+			subItems, subTotal, err := q.scanDir(ctx, srcFS, dstFS, taskID, ent.Path, subDst, rel, policy, route)
+			if err != nil {
+				return nil, 0, err
+			}
+			out = append(out, subItems...)
+			total += subTotal
+			continue
+		}
+		if ent.IsSymlink {
+			continue
+		}
+		dstPath := dstFS.Join(dstDir, ent.Name)
+		if !isSubPath(dstDir, dstFS.CleanPath(dstPath)) {
+			return nil, 0, fmt.Errorf("refusing target %q outside destination directory %q", dstPath, dstDir)
+		}
+		out = append(out, store.TransferItem{
+			ID:             uuid.NewString(),
+			TaskID:         taskID,
+			RelPath:        rel,
+			SrcPath:        ent.Path,
+			DstPath:        dstPath,
+			IsDir:          false,
+			State:          store.StatePending,
+			SourceSize:     ent.Size,
+			ConflictPolicy: policy,
+			RouteMode:      route,
+		})
+		total += ent.Size
+	}
+	return out, total, nil
+}
+
+func (q *Queue) ResumeTask(taskID string) error {
+	task, err := q.db.GetTask(taskID)
+	if err != nil {
+		return err
+	}
+	if task.State.IsTerminal() {
+		return fmt.Errorf("cannot resume task in terminal state %q", task.State)
+	}
+	q.startTaskAsync(taskID)
+	return nil
+}
+
+func (q *Queue) PauseTask(taskID string) error {
+	for {
+		q.mu.Lock()
+		cancel, running := q.cancels[taskID]
+		doneCh := q.doneChans[taskID]
+		if running {
+			// Never downgrade an already requested Cancel into Pause.
+			if q.reasons[taskID] != store.StateCanceled {
+				q.reasons[taskID] = store.StatePaused
+			}
+		}
+		q.mu.Unlock()
+
+		if !running {
+			break
+		}
+		if err := q.stopRunningTask(taskID, cancel, doneCh); err != nil {
+			return err
+		}
+		q.mu.Lock()
+		_, restarted := q.cancels[taskID]
+		q.mu.Unlock()
+		if !restarted {
+			return nil
+		}
+		// A new run started while the old one was stopping; stop it as well.
+	}
+
+	task, err := q.db.GetTask(taskID)
+	if err != nil {
+		return err
+	}
+	if !task.State.IsTerminal() {
+		task.State = store.StatePaused
+		if err := q.db.UpdateTask(task); err != nil {
+			return err
+		}
+		q.emitTaskState(task)
+	}
+	return nil
+}
+
+func (q *Queue) CancelTask(taskID string) error {
+	for {
+		q.mu.Lock()
+		cancel, running := q.cancels[taskID]
+		doneCh := q.doneChans[taskID]
+		if running {
+			q.reasons[taskID] = store.StateCanceled
+		}
+		q.mu.Unlock()
+
+		if !running {
+			break
+		}
+		if err := q.stopRunningTask(taskID, cancel, doneCh); err != nil {
+			return err
+		}
+		q.mu.Lock()
+		_, restarted := q.cancels[taskID]
+		q.mu.Unlock()
+		if !restarted {
+			return nil
+		}
+	}
+
+	task, err := q.db.GetTask(taskID)
+	if err != nil {
+		return err
+	}
+	if task.State.IsTerminal() {
+		return nil
+	}
+	return q.markTaskCanceled(task)
+}
+
+// stopRunningTask cancels the worker and bounds the wait: pkg/sftp calls do not
+// honor ctx, so a black-holed connection is unblocked by force-closing the
+// endpoint transports (pool keepalive reconnects afterwards).
+func (q *Queue) stopRunningTask(taskID string, cancel context.CancelFunc, doneCh chan struct{}) error {
+	cancel()
+	if doneCh == nil {
+		return nil
+	}
+	select {
+	case <-doneCh:
+		return nil
+	case <-time.After(10 * time.Second):
+	}
+	if task, err := q.db.GetTask(taskID); err == nil {
+		for _, epID := range []string{task.SrcEndpoint, task.DstEndpoint} {
+			if ep, err := q.resolve(epID); err == nil {
+				if fc, ok := ep.FS.(interface{ ForceClose() }); ok {
+					fc.ForceClose()
+				}
+			}
+		}
+	}
+	select {
+	case <-doneCh:
+		return nil
+	case <-time.After(10 * time.Second):
+		return errors.New("task worker did not stop after closing transports")
+	}
+}
+
+func (q *Queue) WaitTask(taskID string) {
+	q.mu.Lock()
+	doneCh := q.doneChans[taskID]
+	q.mu.Unlock()
+	if doneCh != nil {
+		<-doneCh
+	}
+}
+
+func (q *Queue) startTaskAsync(taskID string) {
+	q.mu.Lock()
+	if _, running := q.cancels[taskID]; running {
+		q.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan struct{})
+	q.cancels[taskID] = cancel
+	q.reasons[taskID] = ""
+	q.doneChans[taskID] = doneCh
+	q.mu.Unlock()
+
+	go func() {
+		defer func() {
+			q.mu.Lock()
+			delete(q.cancels, taskID)
+			delete(q.reasons, taskID)
+			delete(q.doneChans, taskID)
+			q.mu.Unlock()
+			cancel()
+			close(doneCh)
+		}()
+		q.runTask(ctx, taskID)
+	}()
+}
+
+func (q *Queue) getStopReason(taskID string) store.ItemState {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.reasons[taskID] == store.StateCanceled {
+		return store.StateCanceled
+	}
+	return store.StatePaused
+}
+
+func (q *Queue) markTaskCanceled(task store.TransferTask) error {
+	items, err := q.db.ListItemsByTask(task.ID)
+	commitBlocked := false
+	if err == nil {
+		dstEp, dstErr := q.resolve(task.DstEndpoint)
+		for _, it := range items {
+			if it.State.IsTerminal() {
+				continue
+			}
+			if isCommitPhase(it.State) {
+				// The commit intent is already persisted (target published and/or source
+				// quarantined). Canceling here would strand .tuu-del/.tuu-part files with no
+				// recovery entry, so drive the crash-safe forward flow to completion instead.
+				updated, execErr := q.engine.ExecuteItemWithS2S(context.Background(), task, it, nil)
+				if execErr != nil || !updated.State.IsTerminal() {
+					commitBlocked = true
+				}
+				continue
+			}
+			// Best-effort cleanup of temp stage file; restore backup if official target is missing.
+			if dstErr == nil {
+				if it.StagePath != "" {
+					_ = dstEp.FS.Remove(context.Background(), it.StagePath, false)
+				}
+				if it.BackupPath != "" {
+					q.engine.restoreBackupIfTargetMissing(context.Background(), dstEp.FS, it)
+				}
+			}
+			it.State = store.StateCanceled
+			it.ErrorMsg = ""
+			_ = q.db.UpsertItem(it)
+		}
+	}
+	if commitBlocked {
+		// Keep a non-terminal state so Resume (manual or on reconnect) can finish recovery.
+		task.State = store.StateFailed
+		task.ErrorMsg = "cancel deferred: committed items need endpoint access to finish recovery; resume to complete"
+	} else {
+		task.State = store.StateCanceled
+		task.ErrorMsg = ""
+	}
+	if err := q.db.UpdateTask(task); err != nil {
+		return err
+	}
+	q.emitTaskState(task)
+	return nil
+}
+
+func (q *Queue) runTask(ctx context.Context, taskID string) {
+	task, err := q.db.GetTask(taskID)
+	if err != nil {
+		return
+	}
+	if task.State.IsTerminal() {
+		return
+	}
+	// Resolve both ends before negotiating a transport. An offline resume must
+	// leave the previous route and its partial files available for the next try.
+	for _, endpoint := range []string{task.SrcEndpoint, task.DstEndpoint} {
+		if _, err := q.resolve(endpoint); err != nil {
+			if ctx.Err() != nil && q.getStopReason(task.ID) == store.StateCanceled {
+				_ = q.markTaskCanceled(task)
+				return
+			}
+			task.State = store.StateFailed
+			if ctx.Err() != nil {
+				task.State = store.StatePaused
+			}
+			task.ErrorMsg = fmt.Sprintf("endpoint %s unavailable: %v", endpoint, err)
+			_ = q.db.UpdateTask(task)
+			q.emitTaskState(task)
+			return
+		}
+	}
+	task.State = store.StateTransferring
+	task.ErrorMsg = ""
+	_ = q.db.UpdateTask(task)
+
+	items, err := q.db.ListItemsByTask(taskID)
+	if err != nil {
+		task.State = store.StateFailed
+		task.ErrorMsg = err.Error()
+		_ = q.db.UpdateTask(task)
+		q.emitTaskState(task)
+		return
+	}
+
+	// Open one task-isolated S2S session (reused across all files of a directory task) if routed to S2S.
+	var activeS2S S2STransport
+	if task.RouteMode == store.RouteS2SPush || task.RouteMode == store.RouteS2SPull {
+		q.mu.Lock()
+		provider := q.s2s
+		q.mu.Unlock()
+		if provider != nil {
+			sess, serr := provider.Open(ctx, task.Kind, task.ID, task.RouteMode, task.SrcEndpoint, task.DstEndpoint)
+			if serr != nil && ctx.Err() == nil {
+				// Graceful fallback to local streaming relay if S2S session setup fails.
+				task.RouteMode = store.RouteRelay
+				task.ErrorMsg = fmt.Sprintf("S2S setup fallback to relay: %v", serr)
+				_ = q.db.UpdateTask(task)
+				q.emitTaskState(task)
+			} else if sess != nil {
+				activeS2S = sess
+				defer func() {
+					if activeS2S != nil {
+						_ = activeS2S.Close()
+					}
+				}()
+			}
+		} else {
+			task.RouteMode = store.RouteRelay
+			_ = q.db.UpdateTask(task)
+		}
+	}
+
+	var doneBytes int64
+	allDoneClean := true
+	hasRetained := false
+	hasChanged := false
+
+	for _, it := range items {
+		if ctx.Err() != nil {
+			if q.getStopReason(taskID) == store.StateCanceled {
+				_ = q.markTaskCanceled(task)
+			} else {
+				task.State = store.StatePaused
+				task.TransferredBytes = doneBytes
+				_ = q.db.UpdateTask(task)
+				q.emitTaskState(task)
+			}
+			return
+		}
+
+		if it.State == store.StateDone {
+			if !it.Skipped {
+				doneBytes += it.SourceSize
+			}
+			continue
+		}
+		if it.State == store.StateCompletedSourceRetain {
+			if !it.Skipped {
+				doneBytes += it.SourceSize
+			}
+			hasRetained = true
+			allDoneClean = false
+			continue
+		}
+		if it.State == store.StateCompletedSourceChanged {
+			if !it.Skipped {
+				doneBytes += it.SourceSize
+			}
+			hasChanged = true
+			allDoneClean = false
+			continue
+		}
+
+		if !isCommitPhase(it.State) && (it.RouteMode == store.RouteS2SPush || it.RouteMode == store.RouteS2SPull) {
+			it.RouteMode = store.RouteRelay
+			if activeS2S != nil {
+				it.RouteMode = activeS2S.Mode()
+			}
+		}
+
+		updated, execErr := q.engine.ExecuteItemWithS2S(ctx, task, it, activeS2S)
+		// If an item fell back from S2S to Relay mid-directory, tear down S2S session and keep Relay for remaining items.
+		if activeS2S != nil && updated.RouteMode == store.RouteRelay {
+			_ = activeS2S.Close()
+			activeS2S = nil
+			task.RouteMode = store.RouteRelay
+			_ = q.db.UpdateTask(task)
+		} else if activeS2S != nil && (updated.RouteMode == store.RouteS2SPush || updated.RouteMode == store.RouteS2SPull) && task.RouteMode != updated.RouteMode {
+			task.RouteMode = updated.RouteMode
+			_ = q.db.UpdateTask(task)
+		}
+		if execErr != nil {
+			if errors.Is(execErr, context.Canceled) {
+				if q.getStopReason(taskID) == store.StateCanceled {
+					_ = q.markTaskCanceled(task)
+					return
+				}
+				if !isCommitPhase(updated.State) {
+					updated.State = store.StatePaused
+					_ = q.db.UpsertItem(updated)
+				}
+				task.State = store.StatePaused
+				task.TransferredBytes = doneBytes + updated.CommittedOffset
+				_ = q.db.UpdateTask(task)
+				q.emitTaskState(task)
+				return
+			}
+			task.State = store.StateFailed
+			task.ErrorMsg = execErr.Error()
+			task.TransferredBytes = doneBytes + updated.CommittedOffset
+			_ = q.db.UpdateTask(task)
+			q.emitTaskState(task)
+			return
+		}
+
+		if !updated.Skipped {
+			doneBytes += updated.SourceSize
+		}
+		switch updated.State {
+		case store.StateCompletedSourceRetain:
+			hasRetained = true
+			allDoneClean = false
+		case store.StateCompletedSourceChanged:
+			hasChanged = true
+			allDoneClean = false
+		case store.StateDone:
+		default:
+			allDoneClean = false
+		}
+
+		task.TransferredBytes = doneBytes
+		_ = q.db.UpdateTask(task)
+	}
+
+	// Clean empty source directories bottom-up for directory move only when all items completed cleanly.
+	if task.IsDir && task.Kind == store.TaskMove && allDoneClean {
+		if srcEp, err := q.resolve(task.SrcEndpoint); err == nil && !srcEp.Site.ConservativeMove {
+			var srcDirs []string
+			for _, it := range items {
+				if it.IsDir {
+					srcDirs = append(srcDirs, it.SrcPath)
+				}
+			}
+			sort.Slice(srcDirs, func(i, j int) bool {
+				return len(srcDirs[i]) > len(srcDirs[j])
+			})
+			for _, d := range srcDirs {
+				_ = srcEp.FS.Remove(ctx, d, false)
+			}
+		}
+	}
+
+	switch {
+	case hasChanged:
+		task.State = store.StateCompletedSourceChanged
+		task.ErrorMsg = "target committed; one or more source files changed and were preserved"
+	case hasRetained:
+		task.State = store.StateCompletedSourceRetain
+		task.ErrorMsg = "target committed; source files retained"
+	default:
+		task.State = store.StateDone
+		task.ErrorMsg = ""
+	}
+	// Skipped items moved no bytes; report what actually transferred, not the plan size.
+	task.TransferredBytes = doneBytes
+	_ = q.db.UpdateTask(task)
+	q.emitTaskState(task)
+}
+
+func (q *Queue) emitTaskState(task store.TransferTask) {
+	if q.onEvent != nil {
+		q.onEvent(ProgressEvent{
+			TaskID:           task.ID,
+			State:            task.State,
+			RouteMode:        task.RouteMode,
+			TransferredBytes: task.TransferredBytes,
+			TotalBytes:       task.TotalBytes,
+			Message:          task.ErrorMsg,
+		})
+	}
+}

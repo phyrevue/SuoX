@@ -1,0 +1,405 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Eraser,
+  ListChecks,
+  Pause,
+  Play,
+  Square,
+  Trash2,
+} from 'lucide-react';
+import { ISSUE_STATES, RUNNING_STATES, TERMINAL_STATES } from '../constants/states';
+import { useTransferSpeeds, useTransferTasks } from '../state/transferStore';
+import type { TransferItem, TransferTask } from '../types/models';
+import { formatBytes, formatSpeed, routeBadge, stateBadge } from '../utils/format';
+import { api } from '../api/bridge';
+import { useI18n, type I18nKey } from '../i18n';
+
+type DrawerTab = 'all' | 'active' | 'done' | 'failed';
+
+function verifyMeta(mode: string): { label: I18nKey; tip: I18nKey } | null {
+  switch (mode) {
+    case 'full_sha256':
+      return { label: 'verifyFull', tip: 'verifyFullTip' };
+    case 'remote_sha256':
+      return { label: 'verifyRemote', tip: 'verifyRemoteTip' };
+    case 'sample_sha256':
+      return { label: 'verifySample', tip: 'verifySampleTip' };
+    case 'rsync_checksum':
+      return { label: 'verifyRsync', tip: 'verifyRsyncTip' };
+    default:
+      return null;
+  }
+}
+
+export interface TaskActions {
+  onPause: (taskId: string) => void;
+  onResume: (taskId: string) => void;
+  onCancel: (taskId: string) => void;
+  onDelete: (taskId: string) => void;
+  onClearFinished: () => void;
+}
+
+interface TransferDrawerProps {
+  actions: TaskActions;
+}
+
+const TaskRow: React.FC<{
+  task: TransferTask;
+  bps: number;
+  expanded: boolean;
+  items?: TransferItem[];
+  actions: TaskActions;
+  onToggleExpand: (taskId: string) => void;
+}> = React.memo(({ task, bps, expanded, items, actions, onToggleExpand }) => {
+  const { t } = useI18n();
+  const pct =
+    task.totalBytes > 0
+      ? Math.min(100, Math.round((task.transferredBytes / task.totalBytes) * 100))
+      : task.state === 'done'
+        ? 100
+        : 0;
+  const rb = routeBadge(task.routeMode);
+  const sb = stateBadge(task.state);
+  const isTerminal = TERMINAL_STATES.has(task.state);
+  // Only treat as actively running when backend reports running=true; stale persisted tasks offer direct Resume.
+  const isRunning = !isTerminal && RUNNING_STATES.has(task.state) && task.running === true;
+  const canResume = !isTerminal && !isRunning;
+
+  return (
+    <div className="px-3 py-1.5 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 cursor-pointer" onClick={() => onToggleExpand(task.id)}>
+          <span className={`px-1.5 py-0.5 text-[10px] rounded border shrink-0 ${rb.className}`}>{t(rb.key)}</span>
+          <span className="px-1.5 py-0.5 text-[10px] rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] shrink-0">
+            {task.kind === 'move' ? t('kindMove') : t('kindCopy')}
+          </span>
+          <span
+            className="font-mono truncate text-[var(--text-primary)]"
+            title={`${task.srcPath} → ${task.dstPath}`}
+          >
+            {task.srcPath} → {task.dstPath}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span className={`font-medium ${sb.className}`}>{t(sb.key)}</span>
+          <span className="font-mono text-[var(--text-muted)] text-[11px]">
+            {formatBytes(task.transferredBytes)} / {formatBytes(task.totalBytes)}
+            {bps > 0 && isRunning ? ` · ${formatSpeed(bps)}` : ''}
+          </span>
+
+          {isRunning && (
+            <button
+              onClick={() => actions.onPause(task.id)}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-amber-500"
+              title={t('pauseTip')}
+            >
+              <Pause className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {canResume && (
+            <button
+              onClick={() => actions.onResume(task.id)}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-emerald-500"
+              title={t('resumeTip')}
+            >
+              <Play className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {!isTerminal && (
+            <button
+              onClick={() => actions.onCancel(task.id)}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-rose-500"
+              title={t('cancelTip')}
+            >
+              <Square className="w-3 h-3" />
+            </button>
+          )}
+          {isTerminal && (
+            <button
+              onClick={() => actions.onDelete(task.id)}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-rose-500"
+              title={t('deleteRecordTip')}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Progress bar */}
+      <div className="mt-1 h-1 w-full bg-[var(--bg-elevated)] rounded overflow-hidden">
+        <div
+          className={`h-full transition-all ${
+            task.state === 'failed'
+              ? 'bg-rose-500'
+              : task.state === 'done'
+                ? 'bg-emerald-500'
+                : task.state === 'paused'
+                  ? 'bg-amber-500'
+                  : 'bg-blue-500'
+          }`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+
+      {task.errorMsg && (
+        <div className="mt-1 flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-300">
+          <AlertTriangle className="w-3 h-3 shrink-0" />
+          <span className="truncate">{task.errorMsg}</span>
+        </div>
+      )}
+
+      {/* Expanded per-item audit info */}
+      {expanded && items && (
+        <div className="mt-1.5 pl-2 border-l-2 border-[var(--border-strong)] space-y-1 text-[11px] text-[var(--text-muted)]">
+          {items.map((it) => {
+            const vm = verifyMeta(it.verifyMode);
+            return (
+              <div key={it.id} className="flex items-center justify-between gap-2 font-mono">
+                <span className="truncate">{it.isDir ? `${it.relPath}/` : it.relPath}</span>
+                <span className="shrink-0">
+                  [{it.state}] {t('watermarkLabel')} {formatBytes(it.committedOffset)}/{formatBytes(it.sourceSize)}
+                  {it.skipped && <span> · {t('skippedLabel')}</span>}
+                  {it.verifyMode && (
+                    <span title={vm ? t(vm.tip) : undefined}>
+                      {' '}· {t('verifyLabel')}:{vm ? t(vm.label) : it.verifyMode}
+                    </span>
+                  )}
+                </span>
+              </div>
+            );
+          })}
+          {(task.srcEndpoint.startsWith('sftp:') || task.dstEndpoint.startsWith('sftp:')) && (
+            <div className="text-[10px] opacity-80">{t('sftpDurabilityNote')}</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+TaskRow.displayName = 'TaskRow';
+
+const DEFAULT_DRAWER_HEIGHT = 148;
+const MIN_DRAWER_HEIGHT = 68;
+const COLLAPSE_THRESHOLD = 42;
+const DRAWER_HEIGHT_KEY = 'tuu-sftp-drawer-height';
+const DRAWER_OPEN_KEY = 'tuu-sftp-drawer-open';
+
+function maxDrawerHeight(): number {
+  return Math.max(220, Math.floor(window.innerHeight * 0.65));
+}
+
+function clampDrawerHeight(h: number): number {
+  return Math.round(Math.max(MIN_DRAWER_HEIGHT, Math.min(maxDrawerHeight(), h)));
+}
+
+export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actions }) => {
+  const { t } = useI18n();
+  const tasks = useTransferTasks();
+  const speeds = useTransferSpeeds();
+  const [open, setOpen] = useState(() => localStorage.getItem(DRAWER_OPEN_KEY) !== '0');
+  const [height, setHeight] = useState(() => {
+    const raw = Number(localStorage.getItem(DRAWER_HEIGHT_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_DRAWER_HEIGHT) return clampDrawerHeight(raw);
+    return DEFAULT_DRAWER_HEIGHT;
+  });
+  const [resizing, setResizing] = useState(false);
+  const [activeTab, setActiveTab] = useState<DrawerTab>('all');
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
+  const expandedRef = useRef<string | null>(null);
+  const [taskItems, setTaskItems] = useState<Record<string, TransferItem[]>>({});
+
+  useEffect(() => {
+    localStorage.setItem(DRAWER_OPEN_KEY, open ? '1' : '0');
+  }, [open]);
+
+  useEffect(() => {
+    localStorage.setItem(DRAWER_HEIGHT_KEY, String(height));
+  }, [height]);
+
+  useEffect(() => {
+    const onWindowResize = () => setHeight((cur) => clampDrawerHeight(cur));
+    window.addEventListener('resize', onWindowResize);
+    return () => window.removeEventListener('resize', onWindowResize);
+  }, []);
+
+  const handleResizeStart = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      const startY = e.clientY;
+      const startOpen = open;
+      const startHeight = open ? height : 0;
+      setResizing(true);
+      document.body.style.cursor = 'row-resize';
+
+      const onMove = (ev: MouseEvent) => {
+        const deltaUp = startY - ev.clientY;
+        const proposed = startHeight + deltaUp;
+        if (proposed < COLLAPSE_THRESHOLD) {
+          setOpen(false);
+          return;
+        }
+        if (!startOpen && deltaUp < 16) return;
+        setOpen(true);
+        setHeight(clampDrawerHeight(proposed));
+      };
+      const onUp = () => {
+        setResizing(false);
+        document.body.style.cursor = '';
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [open, height],
+  );
+
+  const handleResetHeight = useCallback(() => {
+    setOpen(true);
+    setHeight(clampDrawerHeight(DEFAULT_DRAWER_HEIGHT));
+  }, []);
+
+  const counts = useMemo(() => {
+    let active = 0;
+    let done = 0;
+    let issue = 0;
+    let finished = 0;
+    for (const x of tasks) {
+      if (!TERMINAL_STATES.has(x.state)) active++;
+      if (x.state === 'done') done++;
+      if (ISSUE_STATES.has(x.state)) issue++;
+      if (TERMINAL_STATES.has(x.state)) finished++;
+    }
+    return { active, done, issue, finished };
+  }, [tasks]);
+
+  const filteredTasks = useMemo(() => {
+    switch (activeTab) {
+      case 'active':
+        return tasks.filter((x) => !TERMINAL_STATES.has(x.state));
+      case 'done':
+        return tasks.filter((x) => x.state === 'done' || x.state === 'canceled');
+      case 'failed':
+        return tasks.filter((x) => ISSUE_STATES.has(x.state));
+      default:
+        return tasks;
+    }
+  }, [tasks, activeTab]);
+
+  const toggleExpand = useCallback((taskId: string) => {
+    const next = expandedRef.current === taskId ? null : taskId;
+    expandedRef.current = next;
+    setExpandedTaskId(next);
+    if (next === null) return;
+    void api
+      .listTaskItems(taskId)
+      .then((items) => setTaskItems((prev) => ({ ...prev, [taskId]: items })))
+      .catch(() => {
+        // Ignore item fetch error if task was cleared.
+      });
+  }, []);
+
+  return (
+    <div className="bg-[var(--bg-surface)] shrink-0 select-none">
+      {/* Draggable Vertical Resize Handle */}
+      <div
+        onMouseDown={handleResizeStart}
+        onDoubleClick={handleResetHeight}
+        title={t('drawerResizeTip')}
+        className="group relative h-1.5 cursor-row-resize border-t border-[var(--border-subtle)] flex items-center justify-center hover:bg-blue-500/10 transition-colors"
+      >
+        <span
+          className={`h-0.5 rounded-full transition-all ${
+            resizing
+              ? 'w-16 bg-blue-500'
+              : 'w-10 bg-[var(--border-strong)] opacity-60 group-hover:w-14 group-hover:opacity-100 group-hover:bg-blue-500'
+          }`}
+        />
+      </div>
+
+      <div className="h-7 flex items-center justify-between px-3 text-xs text-[var(--text-secondary)]">
+        <div className="flex items-center gap-3">
+          <button onClick={() => setOpen((v) => !v)} className="flex items-center gap-2 hover:text-[var(--text-primary)]">
+            <ListChecks className="w-3.5 h-3.5 text-blue-500" />
+            <span className="font-medium">{t('queueTitle')}</span>
+            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[11px] text-[var(--text-muted)]">
+              {t('queueSummary', { active: counts.active, total: tasks.length })}
+            </span>
+          </button>
+
+          {/* Xftp-style queue filter tabs */}
+          {open && (
+            <div className="flex items-center gap-1 text-[11px]">
+              {(
+                [
+                  ['all', t('tabAll'), tasks.length],
+                  ['active', t('tabActive'), counts.active],
+                  ['done', t('tabDone'), counts.done],
+                  ['failed', t('tabFailed'), counts.issue],
+                ] as const
+              ).map(([key, label, count]) => (
+                <button
+                  key={key}
+                  onClick={() => setActiveTab(key)}
+                  className={`px-2 py-0.5 rounded transition-colors ${
+                    activeTab === key
+                      ? 'bg-blue-500/20 text-blue-600 dark:text-blue-300 font-medium'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  {label} ({count})
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {open && counts.finished > 0 && (
+            <button
+              onClick={actions.onClearFinished}
+              className="px-2 py-0.5 rounded text-[11px] bg-[var(--bg-elevated)] hover:opacity-90 text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1"
+            >
+              <Eraser className="w-3 h-3" />
+              {t('clearFinished')}
+            </button>
+          )}
+          <button onClick={() => setOpen((v) => !v)} className="p-0.5 hover:text-[var(--text-primary)]">
+            {open ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div
+          style={{ height: `${height}px` }}
+          className="overflow-auto divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] select-text"
+        >
+          {filteredTasks.length === 0 ? (
+            <div className="h-full flex items-center justify-center px-4 text-center text-xs text-[var(--text-muted)]">
+              {t('queueEmpty')}
+            </div>
+          ) : (
+            filteredTasks.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                bps={speeds[task.id] ?? 0}
+                expanded={expandedTaskId === task.id}
+                items={taskItems[task.id]}
+                actions={actions}
+                onToggleExpand={toggleExpand}
+              />
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+TransferDrawer.displayName = 'TransferDrawer';
