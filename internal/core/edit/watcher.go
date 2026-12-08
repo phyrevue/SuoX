@@ -1,12 +1,15 @@
 package edit
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"os/exec"
@@ -40,10 +43,55 @@ type SessionInfo struct {
 	SyncCount  int    `json:"syncCount"`
 }
 
+const (
+	// Files larger than this with matching remote size & mtime skip re-downloading
+	// on re-open when the local cache is unmodified.
+	editSkipUnchangedMinSize int64 = 64 * 1024
+	// Growing files larger than this verify head/tail anchors and stream only newly
+	// appended bytes instead of re-downloading the whole file.
+	editIncrementalMinSize int64 = 8 * 1024
+	editAnchorWindow       int64 = 4096
+	// Guard against Linux coarse mtime granularity (~1-4ms) for rapid in-place writes.
+	localStatSettleWindow = 25 * time.Millisecond
+)
+
+type localFileSig struct {
+	size        int64
+	modTimeNano int64
+	info        os.FileInfo
+}
+
+func captureLocalSig(path string) (localFileSig, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return localFileSig{}, err
+	}
+	return localFileSig{
+		size:        st.Size(),
+		modTimeNano: st.ModTime().UnixNano(),
+		info:        st,
+	}, nil
+}
+
+func sameSettledLocalSig(st os.FileInfo, prev localFileSig) bool {
+	if prev.info == nil || st == nil {
+		return false
+	}
+	if st.Size() != prev.size || st.ModTime().UnixNano() != prev.modTimeNano || !os.SameFile(st, prev.info) {
+		return false
+	}
+	return time.Since(st.ModTime()) >= localStatSettleWindow
+}
+
 type activeSession struct {
-	info     SessionInfo
-	lastHash string
-	cancel   context.CancelFunc
+	mu            sync.Mutex
+	info          SessionInfo
+	lastHash      string
+	hashState     []byte
+	localStat     localFileSig
+	remoteSize    int64
+	remoteModTime int64
+	cancel        context.CancelFunc
 }
 
 // Manager downloads remote files to isolated cache paths, opens them in the user's local editor,
@@ -134,17 +182,27 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 	defer lock.Unlock()
 
 	m.mu.Lock()
+	var existing *activeSession
 	for _, s := range m.sessions {
 		if s.info.EndpointID == endpointID && s.info.RemotePath == remotePath {
-			info := s.info
-			m.mu.Unlock()
-			if m.LaunchFunc != nil {
-				_ = m.LaunchFunc(ctx, info.LocalPath, editorCmd)
-			}
-			return info, nil
+			existing = s
+			break
 		}
 	}
 	m.mu.Unlock()
+
+	if existing != nil {
+		if err := m.refreshExistingSession(ctx, ep.FS, existing, st); err != nil {
+			return SessionInfo{}, fmt.Errorf("refresh remote file for editing: %w", err)
+		}
+		existing.mu.Lock()
+		info := existing.info
+		existing.mu.Unlock()
+		if m.LaunchFunc != nil {
+			_ = m.LaunchFunc(ctx, info.LocalPath, editorCmd)
+		}
+		return info, nil
+	}
 
 	sessionID := uuid.NewString()[:8]
 	tempDir := filepath.Join(m.cacheRoot, sessionID)
@@ -157,8 +215,8 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 	}
 	localPath := filepath.Join(tempDir, baseName)
 
-	// Download initial contents cleanly.
-	hash, err := downloadToLocal(ctx, ep.FS, remotePath, localPath)
+	// Download initial contents cleanly and keep the SHA-256 state for future incremental appends.
+	dl, err := downloadToLocal(ctx, ep.FS, remotePath, localPath)
 	if err != nil {
 		_ = os.RemoveAll(tempDir)
 		return SessionInfo{}, fmt.Errorf("download remote file for editing: %w", err)
@@ -172,8 +230,12 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 			RemotePath: remotePath,
 			LocalPath:  localPath,
 		},
-		lastHash: hash,
-		cancel:   cancel,
+		lastHash:      dl.hash,
+		hashState:     dl.hashState,
+		localStat:     dl.localStat,
+		remoteSize:    dl.size,
+		remoteModTime: st.ModTimeUnix,
+		cancel:        cancel,
 	}
 
 	if m.LaunchFunc != nil {
@@ -203,10 +265,16 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 
 func (m *Manager) ListSessions() []SessionInfo {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]SessionInfo, 0, len(m.sessions))
+	sessions := make([]*activeSession, 0, len(m.sessions))
 	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.Unlock()
+	out := make([]SessionInfo, 0, len(sessions))
+	for _, s := range sessions {
+		s.mu.Lock()
 		out = append(out, s.info)
+		s.mu.Unlock()
 	}
 	return out
 }
@@ -263,12 +331,31 @@ func (m *Manager) watchLoop(ctx context.Context, sess *activeSession) {
 			if time.Now().Before(retryAt) {
 				continue
 			}
-			curHash, err := fileSHA256(sess.info.LocalPath)
-			if err != nil {
+
+			sess.mu.Lock()
+			st, statErr := os.Stat(sess.info.LocalPath)
+			if statErr != nil {
 				// Editor may be mid atomic-rename save; retry on next tick.
+				sess.mu.Unlock()
 				continue
 			}
+			// Fast path: skip reading/hashing the local file when stat metadata is unchanged.
+			if sameSettledLocalSig(st, sess.localStat) {
+				sess.mu.Unlock()
+				continue
+			}
+
+			curHash, curState, err := fileSHA256WithState(sess.info.LocalPath)
+			if err != nil {
+				sess.mu.Unlock()
+				continue
+			}
+			curSig, sigErr := captureLocalSig(sess.info.LocalPath)
 			if curHash == sess.lastHash {
+				if sigErr == nil {
+					sess.localStat = curSig
+				}
+				sess.mu.Unlock()
 				continue
 			}
 
@@ -281,7 +368,8 @@ func (m *Manager) watchLoop(ctx context.Context, sess *activeSession) {
 				Message:    "Save detected, uploading changes...",
 			})
 
-			if err := m.syncBack(ctx, sess, curHash); err != nil {
+			if syncErr := m.syncBack(ctx, sess, curHash); syncErr != nil {
+				sess.mu.Unlock()
 				if ctx.Err() != nil {
 					return
 				}
@@ -294,7 +382,7 @@ func (m *Manager) watchLoop(ctx context.Context, sess *activeSession) {
 					RemotePath: sess.info.RemotePath,
 					LocalPath:  sess.info.LocalPath,
 					Status:     "error",
-					Message:    fmt.Sprintf("Auto-upload failed: %v (retry in %s)", err, delay),
+					Message:    fmt.Sprintf("Auto-upload failed: %v (retry in %s)", syncErr, delay),
 				})
 				continue
 			}
@@ -302,10 +390,13 @@ func (m *Manager) watchLoop(ctx context.Context, sess *activeSession) {
 			failures = 0
 			retryAt = time.Time{}
 			sess.lastHash = curHash
-			m.mu.Lock()
+			sess.hashState = curState
+			if sigErr == nil {
+				sess.localStat = curSig
+			}
 			sess.info.LastSyncAt = time.Now().Unix()
 			sess.info.SyncCount++
-			m.mu.Unlock()
+			sess.mu.Unlock()
 
 			m.emit(EditEvent{
 				SessionID:  sess.info.ID,
@@ -317,6 +408,83 @@ func (m *Manager) watchLoop(ctx context.Context, sess *activeSession) {
 			})
 		}
 	}
+}
+
+// refreshExistingSession updates an already-watched local copy from remote when
+// the user has no unsynced local modifications.
+//   - Unchanged large remote files skip downloading altogether (0 bytes).
+//   - Growing append-only files verify head/tail anchors and stream only newly
+//     appended bytes while continuing the saved SHA-256 state.
+//   - Truncated or rewritten files fall back cleanly to a full download.
+func (m *Manager) refreshExistingSession(ctx context.Context, fs vfs.FileSystem, sess *activeSession, remoteStat vfs.Entry) error {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+
+	localPath := sess.info.LocalPath
+	remotePath := sess.info.RemotePath
+
+	localStat, statErr := os.Stat(localPath)
+	localMissing := os.IsNotExist(statErr)
+	if statErr != nil && !localMissing {
+		return statErr
+	}
+
+	// Preserve unsynced local edits: never overwrite a modified local copy.
+	if !localMissing && !sameSettledLocalSig(localStat, sess.localStat) {
+		curHash, curState, err := fileSHA256WithState(localPath)
+		if err != nil {
+			return err
+		}
+		if curHash != sess.lastHash {
+			return nil
+		}
+		if sig, err := captureLocalSig(localPath); err == nil {
+			sess.localStat = sig
+		}
+		sess.hashState = curState
+	}
+
+	// Fast path 1: large remote file unchanged -> 0 network bytes.
+	if !localMissing &&
+		remoteStat.Size == sess.remoteSize &&
+		remoteStat.ModTimeUnix == sess.remoteModTime &&
+		sess.remoteSize > editSkipUnchangedMinSize {
+		return nil
+	}
+
+	// Fast path 2: remote file grew -> verify head/tail anchors and append only the delta.
+	if !localMissing &&
+		remoteStat.Size > sess.remoteSize &&
+		sess.remoteSize > editIncrementalMinSize &&
+		localStat.Size() == sess.remoteSize &&
+		len(sess.hashState) > 0 {
+		if ok, err := verifyRemotePrefixAnchors(ctx, fs, remotePath, localPath, sess.remoteSize); err == nil && ok {
+			dl, err := appendRemoteDelta(ctx, fs, remotePath, localPath, sess.remoteSize, sess.hashState)
+			if err == nil {
+				sess.lastHash = dl.hash
+				sess.hashState = dl.hashState
+				sess.localStat = dl.localStat
+				sess.remoteSize = dl.size
+				sess.remoteModTime = remoteStat.ModTimeUnix
+				return nil
+			}
+		}
+	}
+
+	// Fallback: full download (small file, truncated/rewritten file, or missing local copy).
+	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
+		return err
+	}
+	dl, err := downloadToLocal(ctx, fs, remotePath, localPath)
+	if err != nil {
+		return err
+	}
+	sess.lastHash = dl.hash
+	sess.hashState = dl.hashState
+	sess.localStat = dl.localStat
+	sess.remoteSize = dl.size
+	sess.remoteModTime = remoteStat.ModTimeUnix
+	return nil
 }
 
 // syncBack stages the edited file and publishes it only if the remote version
@@ -355,6 +523,10 @@ func (m *Manager) syncBack(ctx context.Context, sess *activeSession, expectedHas
 	}
 	if remoteHash == expectedHash {
 		// An earlier publish may have succeeded even if its response was lost.
+		sess.remoteSize = localSize
+		if st, err := dstFS.Stat(ctx, remotePath); err == nil {
+			sess.remoteModTime = st.ModTimeUnix
+		}
 		return nil
 	}
 	if remoteHash != sess.lastHash {
@@ -468,42 +640,155 @@ func (m *Manager) syncBack(ctx context.Context, sess *activeSession, expectedHas
 	}
 	_ = dstFS.Remove(ctx, backupPath, false)
 	_ = os.Remove(filepath.Join(journalDir, editJournalName))
+	sess.remoteSize = localSize
+	if st, err := dstFS.Stat(ctx, remotePath); err == nil {
+		sess.remoteModTime = st.ModTimeUnix
+	}
 	return nil
 }
 
-func downloadToLocal(ctx context.Context, fs vfs.FileSystem, remotePath, localPath string) (string, error) {
+type downloadResult struct {
+	hash      string
+	hashState []byte
+	size      int64
+	localStat localFileSig
+}
+
+func marshalHashState(h hash.Hash) []byte {
+	if m, ok := h.(encoding.BinaryMarshaler); ok {
+		if b, err := m.MarshalBinary(); err == nil {
+			return b
+		}
+	}
+	return nil
+}
+
+func downloadToLocal(ctx context.Context, fs vfs.FileSystem, remotePath, localPath string) (downloadResult, error) {
 	rc, err := fs.OpenRead(ctx, remotePath, 0)
 	if err != nil {
-		return "", err
+		return downloadResult{}, err
 	}
 	defer rc.Close()
 
 	f, err := os.OpenFile(localPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
-		return "", err
+		return downloadResult{}, err
 	}
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(f, h), rc); err != nil {
+	n, err := io.Copy(io.MultiWriter(f, h), rc)
+	if err != nil {
 		_ = f.Close()
-		return "", err
+		return downloadResult{}, err
 	}
 	if err := f.Close(); err != nil {
-		return "", err
+		return downloadResult{}, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	sig, err := captureLocalSig(localPath)
+	if err != nil {
+		return downloadResult{}, err
+	}
+	return downloadResult{
+		hash:      hex.EncodeToString(h.Sum(nil)),
+		hashState: marshalHashState(h),
+		size:      n,
+		localStat: sig,
+	}, nil
 }
 
-func fileSHA256(path string) (string, error) {
+func verifyRemotePrefixAnchors(ctx context.Context, fs vfs.FileSystem, remotePath, localPath string, oldSize int64) (bool, error) {
+	if oldSize < editAnchorWindow {
+		return false, nil
+	}
+	localFile, err := os.Open(localPath)
+	if err != nil {
+		return false, err
+	}
+	defer localFile.Close()
+
+	offsets := []int64{0}
+	tailOff := oldSize - editAnchorWindow
+	if tailOff > 0 {
+		offsets = append(offsets, tailOff)
+	}
+	localBuf := make([]byte, editAnchorWindow)
+	remoteBuf := make([]byte, editAnchorWindow)
+
+	for _, off := range offsets {
+		if _, err := localFile.ReadAt(localBuf, off); err != nil {
+			return false, err
+		}
+		rc, err := fs.OpenRead(ctx, remotePath, off)
+		if err != nil {
+			return false, err
+		}
+		_, rerr := io.ReadFull(rc, remoteBuf)
+		_ = rc.Close()
+		if rerr != nil {
+			return false, rerr
+		}
+		if !bytes.Equal(localBuf, remoteBuf) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func appendRemoteDelta(ctx context.Context, fs vfs.FileSystem, remotePath, localPath string, oldSize int64, prevHashState []byte) (downloadResult, error) {
+	h := sha256.New()
+	u, ok := h.(encoding.BinaryUnmarshaler)
+	if !ok {
+		return downloadResult{}, errors.New("sha256 state restore unsupported")
+	}
+	if err := u.UnmarshalBinary(prevHashState); err != nil {
+		return downloadResult{}, err
+	}
+
+	rc, err := fs.OpenRead(ctx, remotePath, oldSize)
+	if err != nil {
+		return downloadResult{}, err
+	}
+	defer rc.Close()
+
+	f, err := os.OpenFile(localPath, os.O_WRONLY, 0o600)
+	if err != nil {
+		return downloadResult{}, err
+	}
+	if _, err := f.Seek(oldSize, io.SeekStart); err != nil {
+		_ = f.Close()
+		return downloadResult{}, err
+	}
+	n, err := io.Copy(io.MultiWriter(f, h), rc)
+	if err != nil {
+		_ = f.Truncate(oldSize)
+		_ = f.Close()
+		return downloadResult{}, err
+	}
+	if err := f.Close(); err != nil {
+		return downloadResult{}, err
+	}
+	sig, err := captureLocalSig(localPath)
+	if err != nil {
+		return downloadResult{}, err
+	}
+	return downloadResult{
+		hash:      hex.EncodeToString(h.Sum(nil)),
+		hashState: marshalHashState(h),
+		size:      oldSize + n,
+		localStat: sig,
+	}, nil
+}
+
+func fileSHA256WithState(path string) (string, []byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer f.Close()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil)), marshalHashState(h), nil
 }
 
 type EditorCandidate struct {

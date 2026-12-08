@@ -1,8 +1,10 @@
 package edit
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -257,5 +259,182 @@ func TestBuildEditorCommand(t *testing.T) {
 	want = []string{"/usr/bin/xdg-open", imgFile}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("non-empty .png got %v, want %v", got, want)
+	}
+}
+
+type countingReadFS struct {
+	vfs.FileSystem
+	bytesRead atomic.Int64
+}
+
+type countingReader struct {
+	io.ReadCloser
+	counter *atomic.Int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	c.counter.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReadFS) OpenRead(ctx context.Context, p string, offset int64) (io.ReadCloser, error) {
+	rc, err := c.FileSystem.OpenRead(ctx, p, offset)
+	if err != nil {
+		return nil, err
+	}
+	return &countingReader{ReadCloser: rc, counter: &c.bytesRead}, nil
+}
+
+func TestReopenRefreshesGrowingRemoteFileIncrementallyAndPreservesLocalEdits(t *testing.T) {
+	tmp := t.TempDir()
+	remotePath := filepath.Join(tmp, "vasp.out")
+	initial := bytes.Repeat([]byte("DAV: 1 -0.12822979E+03\n"), 4000) // ~92 KiB (> 64 KiB skip threshold)
+	if err := os.WriteFile(remotePath, initial, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfs := &countingReadFS{FileSystem: &remoteLikeFS{LocalFS: vfs.NewLocalFS()}}
+	syncedCh := make(chan EditEvent, 4)
+	mgr := NewManager(filepath.Join(tmp, "cache"), func(string) (transfer.EndpointInfo, error) {
+		return transfer.EndpointInfo{FS: cfs}, nil
+	}, func(ev EditEvent) {
+		if ev.Status == "synced" || ev.Status == "syncing" {
+			syncedCh <- ev
+		}
+	})
+	mgr.PollInterval = 25 * time.Millisecond
+	mgr.LaunchFunc = nil
+	defer mgr.CloseAll()
+
+	sess, err := mgr.OpenRemoteFile(context.Background(), "sftp:r1", remotePath, "")
+	if err != nil {
+		t.Fatalf("initial open: %v", err)
+	}
+	if got := cfs.bytesRead.Load(); got != int64(len(initial)) {
+		t.Fatalf("initial bytesRead = %d, want %d", got, len(initial))
+	}
+
+	// Wait past the local stat settle window so fast-path stat checks engage.
+	time.Sleep(40 * time.Millisecond)
+
+	// 1. Re-opening an unchanged large file must transfer 0 bytes.
+	cfs.bytesRead.Store(0)
+	if _, err := mgr.OpenRemoteFile(context.Background(), "sftp:r1", remotePath, ""); err != nil {
+		t.Fatalf("unchanged reopen: %v", err)
+	}
+	if got := cfs.bytesRead.Load(); got != 0 {
+		t.Fatalf("unchanged large reopen read %d bytes, want 0", got)
+	}
+
+	// 2. Appending 2 KiB to the remote file must refresh incrementally (anchors + delta only).
+	delta := bytes.Repeat([]byte("DAV: 21 -0.13222914E+03\n"), 80) // ~1.9 KiB
+	f, err := os.OpenFile(remotePath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(delta); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	cfs.bytesRead.Store(0)
+	if _, err := mgr.OpenRemoteFile(context.Background(), "sftp:r1", remotePath, ""); err != nil {
+		t.Fatalf("incremental reopen: %v", err)
+	}
+	readOnAppend := cfs.bytesRead.Load()
+	maxExpected := 2*editAnchorWindow + int64(len(delta))
+	if readOnAppend > maxExpected {
+		t.Fatalf("incremental reopen read %d bytes (full download?), want <= %d", readOnAppend, maxExpected)
+	}
+	gotLocal, err := os.ReadFile(sess.LocalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAppended := append(append([]byte{}, initial...), delta...)
+	if !bytes.Equal(gotLocal, wantAppended) {
+		t.Fatalf("local copy after incremental refresh does not match remote (got %d bytes, want %d)", len(gotLocal), len(wantAppended))
+	}
+	// Incremental refresh must NOT trigger a spurious upload back to remote.
+	select {
+	case ev := <-syncedCh:
+		t.Fatalf("unexpected sync event after remote refresh: %+v", ev)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// 3. Rewriting the prefix (e.g. restarted job) must detect anchor mismatch and re-download cleanly.
+	restarted := bytes.Repeat([]byte("NEW RUN DAV: 1 -0.10000000E+03\n"), 4500)
+	if err := os.WriteFile(remotePath, restarted, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.OpenRemoteFile(context.Background(), "sftp:r1", remotePath, ""); err != nil {
+		t.Fatalf("restarted reopen: %v", err)
+	}
+	gotLocal, err = os.ReadFile(sess.LocalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotLocal, restarted) {
+		t.Fatalf("local copy after prefix rewrite did not match restarted remote file")
+	}
+
+	// 4. Subsequent user edit after incremental/full refresh must still sync back cleanly
+	// (verifies running SHA-256 baseline stayed exact).
+	userEdit := append(append([]byte{}, restarted...), []byte("# user note\n")...)
+	if err := os.WriteFile(sess.LocalPath, userEdit, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-syncedCh:
+			if ev.Status == "synced" {
+				goto syncedOK
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for user edit to sync after refresh")
+		}
+	}
+syncedOK:
+	gotRemote, err := os.ReadFile(remotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotRemote, userEdit) {
+		t.Fatalf("remote file missing user edit after sync")
+	}
+
+	// 5. Unsynced local changes must NOT be overwritten on reopen.
+	mgr.PollInterval = time.Hour // prevent background sync during check
+	// Stop and start a fresh session with long poll interval to simulate an unsynced local edit.
+	mgr.StopSession(sess.ID)
+	mgrSlow := NewManager(filepath.Join(tmp, "cache2"), func(string) (transfer.EndpointInfo, error) {
+		return transfer.EndpointInfo{FS: cfs}, nil
+	}, nil)
+	mgrSlow.PollInterval = time.Hour
+	mgrSlow.LaunchFunc = nil
+	defer mgrSlow.CloseAll()
+
+	sess2, err := mgrSlow.OpenRemoteFile(context.Background(), "sftp:r1", remotePath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localUnsynced := []byte("unsynced local edit")
+	if err := os.WriteFile(sess2.LocalPath, localUnsynced, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(remotePath, []byte("remote changed too"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgrSlow.OpenRemoteFile(context.Background(), "sftp:r1", remotePath, ""); err != nil {
+		t.Fatal(err)
+	}
+	gotLocal2, err := os.ReadFile(sess2.LocalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotLocal2, localUnsynced) {
+		t.Fatalf("unsynced local edit was overwritten: got %q, want %q", gotLocal2, localUnsynced)
 	}
 }

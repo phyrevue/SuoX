@@ -43,6 +43,7 @@ import { SiteManagerModal } from './components/SiteManagerModal';
 import { SyncDiffModal } from './components/SyncDiffModal';
 import { TooltipLayer } from './components/TooltipLayer';
 import { OpenWithDialog } from './components/OpenWithDialog';
+import { LiveViewModal } from './components/LiveViewModal';
 import {
   CommandPalette,
   ConfirmDeleteDialog,
@@ -143,6 +144,7 @@ export const App: React.FC = () => {
   // Themed modal dialogs (replaces native browser prompt/confirm).
   const [mkdirModal, setMkdirModal] = useState<{ side: 'left' | 'right'; tab: PaneTab } | null>(null);
   const [newFileModal, setNewFileModal] = useState<{ side: 'left' | 'right'; tab: PaneTab } | null>(null);
+  const [liveViewModal, setLiveViewModal] = useState<{ tab: PaneTab; entry: Entry } | null>(null);
   const [renameModal, setRenameModal] = useState<{ side: 'left' | 'right'; tab: PaneTab; entry: Entry } | null>(null);
   const [deleteModal, setDeleteModal] = useState<{ side: 'left' | 'right'; tab: PaneTab; entries: Entry[] } | null>(null);
   const [openWithModal, setOpenWithModal] = useState<{
@@ -710,6 +712,7 @@ export const App: React.FC = () => {
         onMkdir: (tab) => setMkdirModal({ side, tab }),
         onCreateFile: (tab) => setNewFileModal({ side, tab }),
         onRename: (tab, entry) => setRenameModal({ side, tab, entry }),
+        onLiveView: (tab, entry) => setLiveViewModal({ tab, entry }),
         onEditFile: (tab, entry) => void handleEditFile(tab, entry),
         onOpenWith: (tab, entry) => handleOpenWith(tab, entry),
         onCopyPath: (fullPath) => void handleCopyPath(fullPath),
@@ -813,7 +816,8 @@ export const App: React.FC = () => {
         !!newFileModal ||
         !!renameModal ||
         !!deleteModal ||
-        !!openWithModal;
+        !!openWithModal ||
+        !!liveViewModal;
 
       if ((inInput && !selectionTransfer) || anyModalOpen) {
         return;
@@ -967,6 +971,7 @@ export const App: React.FC = () => {
     pasteEntries,
     newFileModal,
     openWithModal,
+    liveViewModal,
     renameModal,
     rowHeight,
     showPalette,
@@ -1287,6 +1292,15 @@ export const App: React.FC = () => {
             }
             refreshAfterFileOperation(side, tab);
           }}
+        />
+      )}
+
+      {liveViewModal && (
+        <LiveViewModal
+          tab={liveViewModal.tab}
+          entry={liveViewModal.entry}
+          onClose={() => setLiveViewModal(null)}
+          onOpenInEditor={() => void handleEditFile(liveViewModal.tab, liveViewModal.entry)}
         />
       )}
 

@@ -89,3 +89,91 @@ func TestTaskMethodsReturnErrorBeforeInitialization(t *testing.T) {
 		t.Fatal("ListDir must error before startup")
 	}
 }
+
+func TestReadFileTailIncrementalAppendTruncateAndBinary(t *testing.T) {
+	a := newTestApp()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "vasp.out")
+
+	initial := "line 1\nline 2\n"
+	if err := os.WriteFile(logPath, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Initial read
+	chunk, err := a.ReadFileTail("local", logPath, -1, 1024)
+	if err != nil {
+		t.Fatalf("initial ReadFileTail: %v", err)
+	}
+	if chunk.Content != initial || !chunk.Reset || chunk.Truncated || chunk.Offset != int64(len(initial)) {
+		t.Fatalf("unexpected initial chunk: %+v", chunk)
+	}
+
+	// Unchanged poll returns empty delta without reset
+	same, err := a.ReadFileTail("local", logPath, chunk.Offset, 1024)
+	if err != nil {
+		t.Fatalf("unchanged ReadFileTail: %v", err)
+	}
+	if same.Content != "" || same.Reset || same.Offset != chunk.Offset {
+		t.Fatalf("expected empty unchanged chunk, got %+v", same)
+	}
+
+	// Appended lines return only delta
+	delta := "DAV: 18 -0.1322E+03\n"
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(delta); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	inc, err := a.ReadFileTail("local", logPath, chunk.Offset, 1024)
+	if err != nil {
+		t.Fatalf("incremental ReadFileTail: %v", err)
+	}
+	if inc.Content != delta || inc.Reset || inc.Offset != int64(len(initial)+len(delta)) {
+		t.Fatalf("unexpected incremental chunk: %+v", inc)
+	}
+
+	// Restarted/shrunk file resets cleanly
+	restarted := "new run\n"
+	if err := os.WriteFile(logPath, []byte(restarted), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rst, err := a.ReadFileTail("local", logPath, inc.Offset, 1024)
+	if err != nil {
+		t.Fatalf("reset ReadFileTail: %v", err)
+	}
+	if rst.Content != restarted || !rst.Reset || rst.Offset != int64(len(restarted)) {
+		t.Fatalf("unexpected reset chunk: %+v", rst)
+	}
+
+	// Large file initial load returns trailing window and marks Truncated
+	large := strings.Repeat("0123456789abcdef\n", 200) // 3400 bytes
+	if err := os.WriteFile(logPath, []byte(large), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := a.ReadFileTail("local", logPath, -1, 256)
+	if err != nil {
+		t.Fatalf("tail window ReadFileTail: %v", err)
+	}
+	if !tail.Truncated || !tail.Reset || tail.Size != int64(len(large)) || tail.Offset != int64(len(large)) || len(tail.Content) == 0 {
+		t.Fatalf("unexpected tail window chunk: %+v", tail)
+	}
+
+	// Binary file sets Binary=true and returns empty content
+	binPath := filepath.Join(dir, "WAVECAR")
+	if err := os.WriteFile(binPath, []byte{0x00, 0x01, 0x02, 0x03}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binChunk, err := a.ReadFileTail("local", binPath, -1, 1024)
+	if err != nil {
+		t.Fatalf("binary ReadFileTail: %v", err)
+	}
+	if !binChunk.Binary || binChunk.Content != "" {
+		t.Fatalf("expected binary flag, got %+v", binChunk)
+	}
+}

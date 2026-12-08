@@ -9,6 +9,7 @@ import type {
   EditorCandidate,
   EnqueueRequest,
   Entry,
+  FileTailChunk,
   ProgressEvent,
   ReconnectEvent,
   RouteDecision,
@@ -51,6 +52,7 @@ interface WailsAppBindings {
   ListEditSessions: () => Promise<EditSessionInfo[]>;
   StopEditSession: (sessionID: string) => Promise<void>;
   DetectEditors: () => Promise<EditorCandidate[]>;
+  ReadFileTail: (endpointID: string, filePath: string, fromOffset: number, maxBytes: number) => Promise<FileTailChunk>;
   CompareDirectories: (req: CompareRequest) => Promise<CompareSummary>;
   ExecuteSyncPlan: (
     leftEndpoint: string,
@@ -118,6 +120,8 @@ export const api = {
   listEditSessions: () => app().ListEditSessions(),
   stopEditSession: (sessionID: string) => app().StopEditSession(sessionID),
   detectEditors: () => app().DetectEditors(),
+  readFileTail: (endpointID: string, filePath: string, fromOffset: number, maxBytes = 131072) =>
+    app().ReadFileTail(endpointID, filePath, fromOffset, maxBytes),
   compareDirectories: (req: CompareRequest) => app().CompareDirectories(req),
   executeSyncPlan: (
     leftEndpoint: string,

@@ -192,6 +192,15 @@ export interface EditorCandidate {
   category?: 'editor' | 'app';
 }
 
+export interface FileTailChunk {
+  content: string;
+  offset: number;
+  size: number;
+  reset: boolean;
+  truncated: boolean;
+  binary: boolean;
+}
+
 export interface EditEvent {
   sessionId: string;
   endpointId: string;

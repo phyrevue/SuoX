@@ -71,6 +71,7 @@ export interface PaneHandlers {
   onMkdir: (tab: PaneTab) => void;
   onCreateFile: (tab: PaneTab) => void;
   onRename: (tab: PaneTab, entry: Entry) => void;
+  onLiveView: (tab: PaneTab, entry: Entry) => void;
   onEditFile: (tab: PaneTab, entry: Entry) => void;
   onOpenWith: (tab: PaneTab, entry: Entry) => void;
   onCopyPath: (fullPath: string) => void;
@@ -1292,6 +1293,16 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
 
           {ctxMenu.entry && !ctxMenu.entry.isDir && (
             <>
+              <button
+                onClick={() => {
+                  handlers.onLiveView(tab, ctxMenu.entry!);
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              >
+                <Eye className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>{t('ctxLiveView')}</span>
+              </button>
               <button
                 onClick={() => {
                   handlers.onEditFile(tab, ctxMenu.entry!);
