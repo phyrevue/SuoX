@@ -65,7 +65,7 @@ const TaskRow: React.FC<{
       : task.state === 'done'
         ? 100
         : 0;
-  const rb = routeBadge(task.routeMode);
+  const rb = routeBadge(task.kind === 'copy' && task.routeMode === 'same_host' ? 'sftp' : task.routeMode);
   const sb = stateBadge(task.state);
   const isTerminal = TERMINAL_STATES.has(task.state);
   // Only treat as actively running when backend reports running=true; stale persisted tasks offer direct Resume.
@@ -177,10 +177,12 @@ const TaskRow: React.FC<{
         <div className="mt-1.5 pl-2 border-l-2 border-[var(--border-strong)] space-y-1 text-[11px] text-[var(--text-muted)]">
           {items.map((it) => {
             const vm = verifyMeta(it.verifyMode);
+            const route = routeBadge(task.kind === 'copy' && it.routeMode === 'same_host' ? 'sftp' : it.routeMode);
             return (
               <div key={it.id} className="flex items-center justify-between gap-2 font-mono">
                 <span className="truncate">{it.isDir ? `${it.relPath}/` : it.relPath}</span>
                 <span className="shrink-0">
+                  {!it.isDir && <span>{t(route.key)} · </span>}
                   [{it.state}] {t('watermarkLabel')} {formatBytes(it.committedOffset)}/{formatBytes(it.sourceSize)}
                   {it.skipped && <span> · {t('skippedLabel')}</span>}
                   {it.verifyMode && (

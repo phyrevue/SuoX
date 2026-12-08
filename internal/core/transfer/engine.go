@@ -343,7 +343,12 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 				_ = e.db.UpsertItem(item)
 			}
 		} else {
-			item, err = e.transferChunks(ctx, task, srcFS, dstFS, item, os.FileMode(srcEntry.Mode).Perm())
+			mode := os.FileMode(srcEntry.Mode)
+			if task.Kind == store.TaskCopy && (item.RouteMode == store.RouteSameHostCopy || serverCopyStageDir(dstFS, item) != "") {
+				item, err = e.transferSameServerCopy(ctx, task, srcFS, dstFS, item, relayStageFile, mode)
+			} else {
+				item, err = e.transferChunks(ctx, task, srcFS, dstFS, item, mode.Perm())
+			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					// Let Queue decide whether this cancellation is Pause or Cancel
@@ -374,7 +379,7 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 	}
 
 	verifyMode := e.chooseVerifyMode(task, dstEp)
-	if useS2S {
+	if useS2S || item.RouteMode == store.RouteSameHostCopy {
 		verifyMode = store.VerifyRemoteSHA256
 	} else if strings.HasPrefix(item.SourceSampleHash, fullSnapshotPrefix) {
 		verifyMode = store.VerifyFullSHA256
@@ -1004,6 +1009,9 @@ func (e *Engine) finalizeCommitted(ctx context.Context, task store.TransferTask,
 			return item, err
 		}
 		e.cleanupBackupBestEffort(ctx, dstEp.FS, item.BackupPath)
+		if dir := serverCopyStageDir(dstEp.FS, item); dir != "" {
+			_ = dstEp.FS.Remove(ctx, dir, false)
+		}
 		return item, nil
 	}
 

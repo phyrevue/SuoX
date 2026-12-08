@@ -12,6 +12,7 @@ import type {
   ProgressEvent,
   ReconnectEvent,
   RouteDecision,
+  ServerToServerPolicy,
   Site,
   SyncDirection,
   TransferItem,
@@ -59,6 +60,7 @@ interface WailsAppBindings {
     direction: SyncDirection,
     entries: DiffEntry[],
     preferSnapshotDownload: boolean,
+    serverToServer: ServerToServerPolicy,
   ) => Promise<TransferTask[]>;
   PredictTransferRoute: (srcEndpoint: string, dstEndpoint: string) => Promise<RouteDecision>;
 }
@@ -125,7 +127,8 @@ export const api = {
     direction: SyncDirection,
     entries: DiffEntry[],
     preferSnapshotDownload: boolean,
-  ) => app().ExecuteSyncPlan(leftEndpoint, leftDir, rightEndpoint, rightDir, direction, entries, preferSnapshotDownload),
+    serverToServer: ServerToServerPolicy,
+  ) => app().ExecuteSyncPlan(leftEndpoint, leftDir, rightEndpoint, rightDir, direction, entries, preferSnapshotDownload, serverToServer),
   predictTransferRoute: (srcEndpoint: string, dstEndpoint: string) =>
     app().PredictTransferRoute(srcEndpoint, dstEndpoint),
 

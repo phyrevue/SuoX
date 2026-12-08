@@ -34,12 +34,13 @@ const (
 type RouteMode string
 
 const (
-	RouteLocal    RouteMode = "local"
-	RouteSFTP     RouteMode = "sftp"
-	RouteSameHost RouteMode = "same_host"
-	RouteS2SPush  RouteMode = "s2s_push"
-	RouteS2SPull  RouteMode = "s2s_pull"
-	RouteRelay    RouteMode = "relay"
+	RouteLocal        RouteMode = "local"
+	RouteSFTP         RouteMode = "sftp"
+	RouteSameHost     RouteMode = "same_host"
+	RouteSameHostCopy RouteMode = "same_host_copy"
+	RouteS2SPush      RouteMode = "s2s_push"
+	RouteS2SPull      RouteMode = "s2s_pull"
+	RouteRelay        RouteMode = "relay"
 )
 
 type ItemState string

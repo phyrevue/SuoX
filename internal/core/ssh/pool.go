@@ -276,6 +276,11 @@ func (p *Pool) Connect(ctx context.Context, site store.Site, secretOverride stri
 			return runRemoteFileID(rctx, client, remotePath)
 		})
 	}
+	if hashFn != nil {
+		sftpFS.SetRemoteCopyFunc(func(rctx context.Context, source, stage string) error {
+			return runRemoteCopy(rctx, client, source, stage)
+		})
+	}
 	sess := &ManagedSession{
 		Site:            site,
 		Client:          client,
@@ -518,4 +523,19 @@ func runRemoteFileID(ctx context.Context, client *ssh.Client, remotePath string)
 		return "", err
 	}
 	return strings.TrimSpace(out), nil
+}
+
+func runRemoteCopy(ctx context.Context, client *ssh.Client, source, stage string) error {
+	// Send paths as POSIX printf escapes over stdin so quotes, backslashes and
+	// newlines in filenames never become part of a login-shell command.
+	var paths strings.Builder
+	for _, name := range []string{source, stage} {
+		for i := 0; i < len(name); i++ {
+			fmt.Fprintf(&paths, `\0%03o`, name[i])
+		}
+		paths.WriteByte('\n')
+	}
+	const cmd = `/bin/sh -c 'IFS= read -r src && IFS= read -r dst || exit 1; src=$(printf "%b." "$src"); dst=$(printf "%b." "$dst"); src=${src%.}; dst=${dst%.}; exec cp -p -- "$src" "$dst"'`
+	_, err := runExecOutputWithStdin(ctx, client, cmd, paths.String())
+	return err
 }

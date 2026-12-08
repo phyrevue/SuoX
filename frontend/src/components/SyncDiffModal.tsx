@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowLeftRight, ArrowRight, GitCompare, Play, RefreshCw, X } from 'lucide-react';
 import { api } from '../api/bridge';
 import { DIFF_ROW_HEIGHT, DIFF_ROW_OVERSCAN } from '../constants/ui';
-import type { CompareSummary, DiffStatus, PaneTab, SyncDirection } from '../types/models';
+import type { CompareSummary, DiffStatus, PaneTab, ServerToServerPolicy, SyncDirection } from '../types/models';
 import { formatBytes, formatTime } from '../utils/format';
 import { createLatestRequests } from '../utils/latestRequest';
 import { selectableSyncEntries, selectedSyncEntries } from '../utils/syncSelection';
@@ -14,6 +14,7 @@ interface SyncDiffModalProps {
   leftTab: PaneTab;
   rightTab: PaneTab;
   preferSnapshotDownload: boolean;
+  serverToServer: ServerToServerPolicy;
   onClose: () => void;
   onSyncStarted: (count: number) => void;
 }
@@ -39,6 +40,7 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
   leftTab,
   rightTab,
   preferSnapshotDownload,
+  serverToServer,
   onClose,
   onSyncStarted,
 }) => {
@@ -126,6 +128,7 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
         direction,
         planned,
         preferSnapshotDownload,
+        serverToServer,
       );
       onSyncStarted(tasks.length);
       onClose();

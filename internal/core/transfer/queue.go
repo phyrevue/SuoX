@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -148,6 +149,19 @@ func (q *Queue) Engine() *Engine {
 	return q.engine
 }
 
+type ServerToServerPolicy struct {
+	Disabled bool  `json:"disabled"`
+	MinBytes int64 `json:"minBytes"`
+}
+
+func (p ServerToServerPolicy) accepts(item store.TransferItem) bool {
+	return !p.Disabled && !item.IsDir && (p.MinBytes <= 0 || item.SourceSize > p.MinBytes)
+}
+
+func isServerToServer(route store.RouteMode) bool {
+	return route == store.RouteS2SPush || route == store.RouteS2SPull
+}
+
 type EnqueueRequest struct {
 	Kind                   store.TaskKind       `json:"kind"`
 	SrcEndpoint            string               `json:"srcEndpoint"`
@@ -157,6 +171,7 @@ type EnqueueRequest struct {
 	ConflictPolicy         store.ConflictPolicy `json:"conflictPolicy"`
 	SnapshotDownload       bool                 `json:"snapshotDownload"`
 	PreferSnapshotDownload bool                 `json:"preferSnapshotDownload"`
+	ServerToServer         ServerToServerPolicy `json:"serverToServer"`
 }
 
 func isSubPath(parent, child string) bool {
@@ -225,16 +240,13 @@ func (q *Queue) Enqueue(ctx context.Context, req EnqueueRequest) (store.Transfer
 	if srcEp.FS.Kind() == vfs.EndpointLocal && dstEp.FS.Kind() == vfs.EndpointLocal {
 		routeMode = store.RouteLocal
 	} else if srcEp.FS.ID() == dstEp.FS.ID() {
-		routeMode = store.RouteSameHost
+		if req.Kind == store.TaskMove {
+			routeMode = store.RouteSameHost
+		} else if sameServerCopier(srcEp.FS, dstEp.FS) != nil {
+			routeMode = store.RouteSameHostCopy
+		}
 	} else if srcEp.FS.Kind() == vfs.EndpointSFTP && dstEp.FS.Kind() == vfs.EndpointSFTP {
 		routeMode = store.RouteRelay
-		q.mu.Lock()
-		provider := q.s2s
-		q.mu.Unlock()
-		if provider != nil {
-			dec := provider.Probe(ctx, req.Kind, req.SrcEndpoint, req.DstEndpoint)
-			routeMode = dec.RouteMode
-		}
 	}
 
 	taskID := uuid.NewString()
@@ -276,6 +288,22 @@ func (q *Queue) Enqueue(ctx context.Context, req EnqueueRequest) (store.Transfer
 		}
 		items = append(items, scanned...)
 		totalBytes = bytesSum
+	}
+	if routeMode == store.RouteRelay && slices.ContainsFunc(items, req.ServerToServer.accepts) {
+		q.mu.Lock()
+		provider := q.s2s
+		q.mu.Unlock()
+		if provider != nil {
+			decision := provider.Probe(ctx, req.Kind, req.SrcEndpoint, req.DstEndpoint)
+			if isServerToServer(decision.RouteMode) {
+				routeMode = decision.RouteMode
+				for i := range items {
+					if req.ServerToServer.accepts(items[i]) {
+						items[i].RouteMode = routeMode
+					}
+				}
+			}
+		}
 	}
 
 	task := store.TransferTask{
@@ -566,7 +594,11 @@ func (q *Queue) markTaskCanceled(task store.TransferTask) error {
 			// Best-effort cleanup of temp stage file; restore backup if official target is missing.
 			if dstErr == nil {
 				if it.StagePath != "" {
-					_ = dstEp.FS.Remove(context.Background(), it.StagePath, false)
+					if dir := serverCopyStageDir(dstEp.FS, it); dir != "" {
+						_ = dstEp.FS.Remove(context.Background(), dir, true)
+					} else {
+						_ = dstEp.FS.Remove(context.Background(), it.StagePath, false)
+					}
 				}
 				if it.BackupPath != "" {
 					q.engine.restoreBackupIfTargetMissing(context.Background(), dstEp.FS, it)
@@ -637,33 +669,13 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 		}
 	}
 
-	// Open one task-isolated S2S session (reused across all files of a directory task) if routed to S2S.
+	// Start the shared direct session at the first eligible file, so earlier relay files can start immediately.
 	var activeS2S S2STransport
-	if task.RouteMode == store.RouteS2SPush || task.RouteMode == store.RouteS2SPull {
-		q.mu.Lock()
-		provider := q.s2s
-		q.mu.Unlock()
-		if provider != nil {
-			sess, serr := provider.Open(ctx, task.Kind, task.ID, task.RouteMode, task.SrcEndpoint, task.DstEndpoint)
-			if serr != nil && ctx.Err() == nil {
-				// Graceful fallback to local streaming relay if S2S session setup fails.
-				task.RouteMode = store.RouteRelay
-				task.ErrorMsg = fmt.Sprintf("S2S setup fallback to relay: %v", serr)
-				_ = q.db.UpdateTask(task)
-				q.emitTaskState(task)
-			} else if sess != nil {
-				activeS2S = sess
-				defer func() {
-					if activeS2S != nil {
-						_ = activeS2S.Close()
-					}
-				}()
-			}
-		} else {
-			task.RouteMode = store.RouteRelay
-			_ = q.db.UpdateTask(task)
+	defer func() {
+		if activeS2S != nil {
+			_ = activeS2S.Close()
 		}
-	}
+	}()
 
 	var doneBytes int64
 	allDoneClean := true
@@ -710,17 +722,31 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 			continue
 		}
 
-		if !isCommitPhase(it.State) && (it.RouteMode == store.RouteS2SPush || it.RouteMode == store.RouteS2SPull) {
-			it.RouteMode = store.RouteRelay
-			if activeS2S != nil {
-				it.RouteMode = activeS2S.Mode()
+		if !it.IsDir && !isCommitPhase(it.State) && isServerToServer(it.RouteMode) {
+			if activeS2S == nil && isServerToServer(task.RouteMode) {
+				activeS2S = q.openServerToServer(ctx, &task)
+			}
+			if ctx.Err() == nil {
+				it.RouteMode = store.RouteRelay
+				if activeS2S != nil {
+					it.RouteMode = activeS2S.Mode()
+				}
 			}
 		}
 
 		if task.SnapshotDownload {
 			task.TransferredBytes = doneBytes
 		}
-		updated, execErr := q.engine.ExecuteItemWithS2S(ctx, task, it, activeS2S)
+		if task.RouteMode == store.RouteSFTP && it.RouteMode == store.RouteSameHostCopy && !isCommitPhase(it.State) {
+			it.RouteMode = store.RouteSFTP
+		}
+		updated, execErr := it, ctx.Err()
+		if execErr == nil {
+			updated, execErr = q.engine.ExecuteItemWithS2S(ctx, task, it, activeS2S)
+		}
+		if task.RouteMode == store.RouteSameHostCopy && updated.RouteMode == store.RouteSFTP {
+			task.RouteMode = store.RouteSFTP
+		}
 		if task.SnapshotDownload {
 			if task.IsDir {
 				task.TotalBytes += updated.SourceSize - it.SourceSize
@@ -730,12 +756,12 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 			}
 		}
 		// If an item fell back from S2S to Relay mid-directory, tear down S2S session and keep Relay for remaining items.
-		if activeS2S != nil && updated.RouteMode == store.RouteRelay {
+		if activeS2S != nil && isServerToServer(it.RouteMode) && updated.RouteMode == store.RouteRelay {
 			_ = activeS2S.Close()
 			activeS2S = nil
 			task.RouteMode = store.RouteRelay
 			_ = q.db.UpdateTask(task)
-		} else if activeS2S != nil && (updated.RouteMode == store.RouteS2SPush || updated.RouteMode == store.RouteS2SPull) && task.RouteMode != updated.RouteMode {
+		} else if activeS2S != nil && isServerToServer(updated.RouteMode) && task.RouteMode != updated.RouteMode {
 			task.RouteMode = updated.RouteMode
 			_ = q.db.UpdateTask(task)
 		}
@@ -815,6 +841,31 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 	task.TransferredBytes = doneBytes
 	_ = q.db.UpdateTask(task)
 	q.emitTaskState(task)
+}
+
+func (q *Queue) openServerToServer(ctx context.Context, task *store.TransferTask) S2STransport {
+	q.mu.Lock()
+	provider := q.s2s
+	q.mu.Unlock()
+	if provider != nil {
+		transport, err := provider.Open(ctx, task.Kind, task.ID, task.RouteMode, task.SrcEndpoint, task.DstEndpoint)
+		if transport != nil && err == nil {
+			return transport
+		}
+		if transport != nil {
+			_ = transport.Close()
+		}
+		if err != nil && ctx.Err() == nil {
+			task.ErrorMsg = fmt.Sprintf("S2S setup fallback to relay: %v", err)
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	task.RouteMode = store.RouteRelay
+	_ = q.db.UpdateTask(*task)
+	q.emitTaskState(*task)
+	return nil
 }
 
 func (q *Queue) emitTaskState(task store.TransferTask) {

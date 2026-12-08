@@ -23,6 +23,7 @@ import (
 
 	sshpool "tuu-sftp/internal/core/ssh"
 	"tuu-sftp/internal/core/store"
+	"tuu-sftp/internal/core/vfs"
 )
 
 // trustTestHostKey drives the real prompt-then-confirm flow required by TrustHostLine.
@@ -370,6 +371,70 @@ func TestLiveDualOpenSSHS2SPushAndPull(t *testing.T) {
 		}
 		return EndpointInfo{FS: session.FS, Site: session.Site}, nil
 	}
+
+	t.Run("SameServerCopiesDirectoryWithoutRenamingSource", func(t *testing.T) {
+		root := filepath.Join(dataA, "source folder")
+		target := filepath.Join(dataA, "another folder")
+		for _, dir := range []string{filepath.Join(root, "empty"), target} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		name := "payload's name\n"
+		original := filepath.Join(root, name)
+		want := writeRandomFile(t, original, 256*1024)
+		q := NewQueue(db, resolver, nil)
+		task, err := q.Enqueue(ctx, EnqueueRequest{
+			Kind: store.TaskCopy, SrcEndpoint: "sftp:siteA", DstEndpoint: "sftp:siteA",
+			SrcPath: root, DstDir: target, ServerToServer: ServerToServerPolicy{Disabled: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.WaitTask(task.ID)
+		result, err := db.GetTask(task.ID)
+		if err != nil || result.State != store.StateDone || result.RouteMode != store.RouteSameHostCopy {
+			t.Fatalf("same-server directory copy = %+v, %v", result, err)
+		}
+		for _, path := range []string{original, filepath.Join(result.DstPath, name)} {
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("file content mismatch at %q: %v", path, err)
+			}
+		}
+		files, err := os.ReadDir(result.DstPath)
+		if err != nil || len(files) != 2 || !files[0].IsDir() || files[0].Name() != "empty" {
+			t.Fatalf("empty directory or staging cleanup failed: %v, %v", files, err)
+		}
+	})
+
+	t.Run("SameServerCopyFallsBackAfterExecError", func(t *testing.T) {
+		fs := vfs.NewSftpFS("copy-fallback", sessA.SFTP, nil)
+		fs.SetRemoteCopyFunc(func(_ context.Context, _, stage string) error {
+			if err := os.WriteFile(stage, []byte("incomplete"), 0o600); err != nil {
+				return err
+			}
+			return errors.New("test remote copy did not finish")
+		})
+		source := filepath.Join(dataA, "fallback payload")
+		want := writeRandomFile(t, source, 32*1024)
+		target := filepath.Join(dataA, "fallback destination")
+		q := NewQueue(db, func(string) (EndpointInfo, error) { return EndpointInfo{FS: fs}, nil }, nil)
+		task, err := q.Enqueue(ctx, EnqueueRequest{Kind: store.TaskCopy, SrcEndpoint: fs.ID(), DstEndpoint: fs.ID(), SrcPath: source, DstDir: target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.WaitTask(task.ID)
+		result, err := db.GetTask(task.ID)
+		if err != nil || result.State != store.StateDone || result.RouteMode != store.RouteSFTP {
+			t.Fatalf("same-server fallback = %+v, %v", result, err)
+		}
+		if got, err := os.ReadFile(result.DstPath); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("fallback file contents mismatch: %v", err)
+		}
+		if files, err := os.ReadDir(target); err != nil || len(files) != 1 {
+			t.Fatalf("fallback left staging files: %v, %v", files, err)
+		}
+	})
 
 	provider := &isolatedAuthKeysS2SProvider{
 		pool:   pool,

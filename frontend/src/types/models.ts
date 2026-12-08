@@ -31,7 +31,7 @@ export interface Entry {
 
 export type TaskKind = 'copy' | 'move';
 export type ConflictPolicy = 'resume' | 'overwrite' | 'skip' | 'rename';
-export type RouteMode = 'local' | 'sftp' | 'same_host' | 's2s_push' | 's2s_pull' | 'relay';
+export type RouteMode = 'local' | 'sftp' | 'same_host' | 'same_host_copy' | 's2s_push' | 's2s_pull' | 'relay';
 export type ItemState =
   | 'pending'
   | 'transferring'
@@ -148,6 +148,12 @@ export interface EnqueueRequest {
   conflictPolicy: ConflictPolicy;
   snapshotDownload?: boolean;
   preferSnapshotDownload?: boolean;
+  serverToServer?: ServerToServerPolicy;
+}
+
+export interface ServerToServerPolicy {
+  disabled: boolean;
+  minBytes: number;
 }
 
 export type SortKey = 'name' | 'size' | 'mtime';

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AppWindow,
   ArrowDown,
@@ -9,6 +9,7 @@ import {
   Check,
   ChevronRight,
   Columns3,
+  ClipboardPaste,
   Copy,
   CornerLeftUp,
   Download,
@@ -73,11 +74,13 @@ export interface PaneHandlers {
   onEditFile: (tab: PaneTab, entry: Entry) => void;
   onOpenWith: (tab: PaneTab, entry: Entry) => void;
   onCopyPath: (fullPath: string) => void;
+  onCopyEntries: (tab: PaneTab, entries: Entry[]) => void;
+  onPasteEntries: (tab: PaneTab, targetDir: string) => void;
   onRemove: (tab: PaneTab, entries: Entry[]) => void;
   onDownloadSnapshot: (tab: PaneTab, entries: Entry[]) => void;
   onTransferToOpposite: (tab: PaneTab, entries: Entry[], kind: TaskKind) => void;
   onDropCopy: (payload: DragPayload, dstTab: PaneTab, targetDir: string) => void;
-  onDragStartCrossPane: (srcEndpoint: string) => void;
+  onDragStartCrossPane: (srcEndpoint: string, entries: Entry[]) => void;
   onDragEndCrossPane: () => void;
 }
 
@@ -97,6 +100,7 @@ interface FilePaneProps {
   active: boolean;
   tabs: PaneTab[];
   activeTabId: string;
+  clipboardEndpoint?: string;
   predictedDropRoute?: RouteMode | null;
   columnConfig: TableColumnConfig;
   onChangeColumnConfig: (updater: (cur: TableColumnConfig) => TableColumnConfig) => void;
@@ -221,6 +225,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
   active,
   tabs,
   activeTabId,
+  clipboardEndpoint,
   predictedDropRoute,
   columnConfig,
   onChangeColumnConfig,
@@ -240,6 +245,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
   const [dropRowPath, setDropRowPath] = useState<string | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
   const [colMenu, setColMenu] = useState<ColumnMenuState | null>(null);
   const [resizingCol, setResizingCol] = useState<OptionalColumnKey | null>(null);
 
@@ -442,7 +448,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           handlers.onSelectionChange(cur.id, [entry.path], index);
         }
         const menuW = 236;
-        const menuH = 330;
+        const menuH = 400;
         const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
         const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
         setCtxMenu({ x: Math.max(8, x), y: Math.max(8, y), entry });
@@ -450,11 +456,12 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
       onDragStart: (e, entry) => {
         const { tab: cur, selectedSet: sel, selectedEntries: selEntries } = paneRef.current;
         if (!cur) return;
-        const paths = sel.has(entry.path) && selEntries.length > 0 ? selEntries.map((x) => x.path) : [entry.path];
+        const entries = sel.has(entry.path) && selEntries.length > 0 ? selEntries : [entry];
+        const paths = entries.map((item) => item.path);
         const payload: DragPayload = { fromPane: side, endpointId: cur.endpointId, paths };
         e.dataTransfer.setData('application/x-tuu-sftp', JSON.stringify(payload));
         e.dataTransfer.effectAllowed = 'copy';
-        handlers.onDragStartCrossPane(cur.endpointId);
+        handlers.onDragStartCrossPane(cur.endpointId, entries);
       },
       onDragEnd: () => handlers.onDragEndCrossPane(),
       onDragOver: (e, entry) => {
@@ -482,6 +489,14 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
     },
     [handlers],
   );
+
+  useLayoutEffect(() => {
+    if (!ctxMenu || !ctxMenuRef.current) return;
+    const { width, height } = ctxMenuRef.current.getBoundingClientRect();
+    const x = Math.max(8, Math.min(ctxMenu.x, window.innerWidth - width - 8));
+    const y = Math.max(8, Math.min(ctxMenu.y, window.innerHeight - height - 8));
+    if (x !== ctxMenu.x || y !== ctxMenu.y) setCtxMenu({ ...ctxMenu, x, y });
+  }, [ctxMenu, clipboardEndpoint, selectedEntries.length]);
 
   const openColumnMenuAt = useCallback((clientX: number, clientY: number) => {
     setCtxMenu(null);
@@ -1190,9 +1205,10 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
       {/* Floating Context Menu */}
       {ctxMenu && (
         <div
+          ref={ctxMenuRef}
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-56 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
+          className="fixed z-50 w-56 max-h-[calc(100vh-16px)] overflow-y-auto py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
         >
           {ctxMenu.entry?.isDir && (
             <button
@@ -1206,6 +1222,34 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
               <span>{t('ctxOpen')}</span>
             </button>
           )}
+
+          {selectedEntries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                handlers.onCopyEntries(tab, selectedEntries);
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+            >
+              <Copy className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <span>{t('ctxCopyEntries')}</span>
+              <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+C</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={clipboardEndpoint !== tab.endpointId}
+            onClick={() => {
+              handlers.onPasteEntries(tab, ctxMenu.entry?.isDir ? ctxMenu.entry.path : tab.path);
+              setCtxMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left enabled:hover:bg-[var(--bg-hover)] disabled:opacity-40 flex items-center gap-2"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+            <span>{t(ctxMenu.entry?.isDir ? 'ctxPasteIntoFolder' : 'ctxPasteEntries')}</span>
+            {!ctxMenu.entry?.isDir && <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+V</span>}
+          </button>
 
           {selectedEntries.length > 0 && (
             <>

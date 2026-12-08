@@ -20,12 +20,16 @@ type RemoteHashFunc func(ctx context.Context, remotePath string) (string, error)
 // RemoteFileIDFunc returns a canonical "dev:ino" identifier for an existing remote path via SSH Exec if available.
 type RemoteFileIDFunc func(ctx context.Context, remotePath string) (string, error)
 
+// RemoteCopyFunc copies a file to a staging path on the same server over SSH Exec.
+type RemoteCopyFunc func(ctx context.Context, source, stage string) error
+
 type SftpFS struct {
 	id           string
 	namespace    string
 	client       *sftp.Client
 	remoteHash   RemoteHashFunc
 	remoteFileID RemoteFileIDFunc
+	remoteCopy   RemoteCopyFunc
 }
 
 func NewSftpFS(siteID string, client *sftp.Client, remoteHash RemoteHashFunc) *SftpFS {
@@ -38,6 +42,17 @@ func NewSftpFS(siteID string, client *sftp.Client, remoteHash RemoteHashFunc) *S
 
 func (s *SftpFS) SetRemoteFileIDFunc(fn RemoteFileIDFunc) {
 	s.remoteFileID = fn
+}
+
+func (s *SftpFS) SetRemoteCopyFunc(fn RemoteCopyFunc) { s.remoteCopy = fn }
+
+func (s *SftpFS) SupportsRemoteCopy() bool { return s.remoteCopy != nil }
+
+func (s *SftpFS) CopyRemote(ctx context.Context, source, stage string) error {
+	if s.remoteCopy == nil {
+		return ErrUnsupported
+	}
+	return s.remoteCopy(ctx, s.CleanPath(source), s.CleanPath(stage))
 }
 
 // FileID returns the remote filesystem identity for a file when Exec supports it.

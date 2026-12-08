@@ -14,12 +14,13 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/bridge';
-import type { ConflictPolicy, EditorCandidate, ThemeName, UpdateInfo } from '../types/models';
+import type { ConflictPolicy, EditorCandidate, ServerToServerPolicy, ThemeName, UpdateInfo } from '../types/models';
 import { useI18n, type Locale } from '../i18n';
 
 export const DEFAULT_FONT_SIZE = 12;
 export const MIN_FONT_SIZE = 11;
 export const MAX_FONT_SIZE = 18;
+const MIB = 1024 * 1024;
 
 interface SettingsPopoverProps {
   open: boolean;
@@ -34,6 +35,8 @@ interface SettingsPopoverProps {
   onChangeConflictPolicy: (policy: ConflictPolicy) => void;
   preferSnapshotDownload: boolean;
   onChangePreferSnapshotDownload: (enabled: boolean) => void;
+  serverToServer: ServerToServerPolicy;
+  onChangeServerToServer: (policy: ServerToServerPolicy) => void;
   fontSize: number;
   onChangeFontSize: (size: number) => void;
   editorCmd: string;
@@ -70,6 +73,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   onChangeConflictPolicy,
   preferSnapshotDownload,
   onChangePreferSnapshotDownload,
+  serverToServer,
+  onChangeServerToServer,
   fontSize,
   onChangeFontSize,
   editorCmd,
@@ -221,6 +226,38 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-blue-600"
           />
         </label>
+
+        <div className="space-y-1.5 border-b border-[var(--border-subtle)] pb-3">
+          <label className="flex items-center justify-between gap-3 text-[11px] font-medium">
+            <span>{t('settingsServerToServer')}</span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={!serverToServer.disabled}
+              onChange={(event) => onChangeServerToServer({ ...serverToServer, disabled: !event.target.checked })}
+              className="h-4 w-4 shrink-0 cursor-pointer accent-blue-600"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3 text-[11px] text-[var(--text-secondary)]">
+            <span>{t('settingsServerToServerMin')}</span>
+            <input
+              type="number"
+              min={0}
+              max={Math.floor(Number.MAX_SAFE_INTEGER / MIB)}
+              step={1}
+              disabled={serverToServer.disabled}
+              value={serverToServer.minBytes / MIB}
+              onChange={(event) => {
+                const mib = Number(event.target.value);
+                if (Number.isSafeInteger(mib) && mib >= 0 && Number.isSafeInteger(mib * MIB)) {
+                  onChangeServerToServer({ ...serverToServer, minBytes: mib * MIB });
+                }
+              }}
+              className="h-7 w-24 rounded-md border border-[var(--border-strong)] bg-[var(--bg-input)] px-2 font-mono disabled:opacity-50"
+            />
+          </label>
+          <p className="text-[10px] text-[var(--text-muted)]">{t('settingsServerToServerDesc')}</p>
+        </div>
 
         {/* Theme picker */}
         <div className="space-y-1.5">

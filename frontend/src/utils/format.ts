@@ -98,6 +98,8 @@ export function routeBadge(mode: RouteMode): { key: I18nKey; className: string }
       return { key: 'routeS2SPull', className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40' };
     case 'same_host':
       return { key: 'routeSameHost', className: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border-cyan-500/40' };
+    case 'same_host_copy':
+      return { key: 'routeSameHostCopy', className: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border-cyan-500/40' };
     case 'relay':
       return { key: 'routeRelay', className: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40' };
     case 'sftp':

@@ -24,6 +24,7 @@ import type {
   HostKeyError,
   PaneTab,
   RouteMode,
+  ServerToServerPolicy,
   Site,
   SortKey,
   TableColumnConfig,
@@ -98,6 +99,14 @@ export const App: React.FC = () => {
   const [preferSnapshotDownload, setPreferSnapshotDownload] = useState(
     () => localStorage.getItem('tuu-sftp-snapshot-downloads') !== '0',
   );
+  const [fileClipboard, setFileClipboard] = useState<{ endpointId: string; paths: string[] } | null>(null);
+  const [serverToServer, setServerToServer] = useState<ServerToServerPolicy>(() => {
+    const minBytes = Number(localStorage.getItem('tuu-sftp-s2s-min-bytes'));
+    return {
+      disabled: localStorage.getItem('tuu-sftp-s2s-enabled') === '0',
+      minBytes: Number.isSafeInteger(minBytes) && minBytes >= 0 ? minBytes : 0,
+    };
+  });
 
   const [showSiteManager, setShowSiteManager] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
@@ -153,8 +162,8 @@ export const App: React.FC = () => {
 
   const tabsRef = useRef({ leftTabs, rightTabs, leftActiveId, rightActiveId });
   tabsRef.current = { leftTabs, rightTabs, leftActiveId, rightActiveId };
-  const uiRef = useRef({ syncBrowsing, conflictPolicy, preferSnapshotDownload, editorCmd, noExtEditorCmd, homeDir, t });
-  uiRef.current = { syncBrowsing, conflictPolicy, preferSnapshotDownload, editorCmd, noExtEditorCmd, homeDir, t };
+  const uiRef = useRef({ syncBrowsing, conflictPolicy, preferSnapshotDownload, serverToServer, editorCmd, noExtEditorCmd, homeDir, t });
+  uiRef.current = { syncBrowsing, conflictPolicy, preferSnapshotDownload, serverToServer, editorCmd, noExtEditorCmd, homeDir, t };
 
   // Apply theme attribute & Tailwind `dark` class cleanly for Light/Dark modes.
   useEffect(() => {
@@ -170,6 +179,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     localStorage.setItem('tuu-sftp-snapshot-downloads', preferSnapshotDownload ? '1' : '0');
   }, [preferSnapshotDownload]);
+
+  useEffect(() => {
+    localStorage.setItem('tuu-sftp-s2s-enabled', serverToServer.disabled ? '0' : '1');
+    localStorage.setItem('tuu-sftp-s2s-min-bytes', String(serverToServer.minBytes));
+  }, [serverToServer]);
 
   useEffect(() => {
     localStorage.setItem('tuu-sftp-vim-mode', vimMode ? '1' : '0');
@@ -494,7 +508,7 @@ export const App: React.FC = () => {
   const handleTransferPaths = useCallback(
     async (srcEndpoint: string, paths: string[], dstEndpoint: string, dstDir: string, kind: TaskKind, snapshotDownload = false) => {
       setPredictedDrop(null);
-      const { conflictPolicy, preferSnapshotDownload } = uiRef.current;
+      const { conflictPolicy, preferSnapshotDownload, serverToServer } = uiRef.current;
       for (const p of paths) {
         try {
           const task = await api.enqueueTransfer({
@@ -506,6 +520,7 @@ export const App: React.FC = () => {
             conflictPolicy,
             snapshotDownload,
             preferSnapshotDownload,
+            serverToServer,
           });
           transferStore.prepend(task);
         } catch (err) {
@@ -515,6 +530,18 @@ export const App: React.FC = () => {
     },
     [showToast],
   );
+
+  const copyEntries = useCallback((tab: PaneTab, entries: Entry[]) => {
+    if (!entries.length) return;
+    setFileClipboard({ endpointId: tab.endpointId, paths: entries.map((entry) => entry.path) });
+    showToast(uiRef.current.t('toastFilesCopied', { count: entries.length }));
+  }, [showToast]);
+
+  const pasteEntries = useCallback((tab: PaneTab, targetDir: string) => {
+    if (fileClipboard?.endpointId === tab.endpointId) {
+      void handleTransferPaths(fileClipboard.endpointId, fileClipboard.paths, tab.endpointId, targetDir, 'copy');
+    }
+  }, [fileClipboard, handleTransferPaths]);
 
   const handleDownloadSnapshot = useCallback(async (tab: PaneTab, entries: Entry[], oppositeTab?: PaneTab) => {
     try {
@@ -595,10 +622,18 @@ export const App: React.FC = () => {
   );
 
   const predictRouteOnDrag = useCallback(
-    async (srcEndpoint: string, dstSide: 'left' | 'right') => {
+    async (srcEndpoint: string, dstSide: 'left' | 'right', entries: Entry[]) => {
       const dstTab = getActiveTab(dstSide);
       if (!dstTab) return;
       const isLatest = uiRequests.start('route:' + dstSide);
+      if (srcEndpoint !== dstTab.endpointId && srcEndpoint.startsWith('sftp:') && dstTab.endpointId.startsWith('sftp:')) {
+        const { disabled, minBytes } = uiRef.current.serverToServer;
+        if (disabled || (minBytes > 0 && entries.every((entry) => entry.isDir || entry.size <= minBytes))) {
+          const unknownDirectorySize = !disabled && entries.some((entry) => entry.isDir);
+          setPredictedDrop(unknownDirectorySize ? null : { side: dstSide, route: 'relay' });
+          return;
+        }
+      }
       try {
         const dec = await api.predictTransferRoute(srcEndpoint, dstTab.endpointId);
         if (isLatest()) setPredictedDrop({ side: dstSide, route: dec.routeMode });
@@ -678,6 +713,8 @@ export const App: React.FC = () => {
         onEditFile: (tab, entry) => void handleEditFile(tab, entry),
         onOpenWith: (tab, entry) => handleOpenWith(tab, entry),
         onCopyPath: (fullPath) => void handleCopyPath(fullPath),
+        onCopyEntries: copyEntries,
+        onPasteEntries: pasteEntries,
         onRemove: (tab, entries) => setDeleteModal({ side, tab, entries }),
         onDownloadSnapshot: (tab, entries) => void handleDownloadSnapshot(tab, entries, getActiveTab(opposite)),
         onTransferToOpposite: (tab, entries, kind) => {
@@ -694,11 +731,15 @@ export const App: React.FC = () => {
         },
         onDropCopy: (payload: DragPayload, dstTab: PaneTab, targetDir: string) =>
           void handleTransferPaths(payload.endpointId, payload.paths, dstTab.endpointId, targetDir, 'copy'),
-        onDragStartCrossPane: (srcEp) => void predictRouteOnDrag(srcEp, opposite),
-        onDragEndCrossPane: () => setPredictedDrop(null),
+        onDragStartCrossPane: (srcEp, entries) => void predictRouteOnDrag(srcEp, opposite, entries),
+        onDragEndCrossPane: () => {
+          uiRequests.invalidate('route:' + opposite);
+          setPredictedDrop(null);
+        },
       };
     },
     [
+      copyEntries,
       getActiveTab,
       handleCloseTab,
       handleCopyPath,
@@ -711,7 +752,9 @@ export const App: React.FC = () => {
       handleTransferPaths,
       loadDirectory,
       navigateWithSync,
+      pasteEntries,
       predictRouteOnDrag,
+      uiRequests,
       updateTab,
     ],
   );
@@ -738,8 +781,10 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const key = e.key.toLowerCase();
+      const clipboardShortcut = (e.ctrlKey || e.metaKey) && (key === 'c' || key === 'v');
       const selectionTransfer = e.target instanceof HTMLInputElement && e.target.type === 'checkbox' &&
-        (e.key === 'F5' || e.key === 'F6');
+        (e.key === 'F5' || e.key === 'F6' || clipboardShortcut);
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -799,6 +844,21 @@ export const App: React.FC = () => {
       // Sorting/filtering the whole listing is only needed for selection-aware keys.
       let visible: Entry[] | null = null;
       const getVisible = () => (visible ??= getVisibleSortedEntries(curTab));
+
+      if (clipboardShortcut && key === 'c' && window.getSelection()?.isCollapsed !== false) {
+        const selection = new Set(curTab.selectedPaths);
+        const entries = getVisible().filter((entry) => selection.has(entry.path));
+        if (entries.length) {
+          e.preventDefault();
+          copyEntries(curTab, entries);
+        }
+        return;
+      }
+      if (clipboardShortcut && key === 'v' && fileClipboard?.endpointId === curTab.endpointId) {
+        e.preventDefault();
+        if (!e.repeat) pasteEntries(curTab, curTab.path);
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
@@ -893,6 +953,8 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeSide,
+    copyEntries,
+    fileClipboard,
     deleteModal,
     getActiveTab,
     handleEditFile,
@@ -902,6 +964,7 @@ export const App: React.FC = () => {
     loadDirectory,
     mkdirModal,
     navigateWithSync,
+    pasteEntries,
     newFileModal,
     openWithModal,
     renameModal,
@@ -1066,6 +1129,8 @@ export const App: React.FC = () => {
         onChangeConflictPolicy={setConflictPolicy}
         preferSnapshotDownload={preferSnapshotDownload}
         onChangePreferSnapshotDownload={setPreferSnapshotDownload}
+        serverToServer={serverToServer}
+        onChangeServerToServer={setServerToServer}
         fontSize={fontSize}
         onChangeFontSize={setFontSize}
         editorCmd={editorCmd}
@@ -1085,6 +1150,7 @@ export const App: React.FC = () => {
             active={activeSide === 'left'}
             tabs={leftTabs}
             activeTabId={leftActiveId}
+            clipboardEndpoint={fileClipboard?.endpointId}
             predictedDropRoute={predictedDrop?.side === 'left' ? predictedDrop.route : null}
             columnConfig={columnConfig}
             onChangeColumnConfig={setColumnConfig}
@@ -1109,6 +1175,7 @@ export const App: React.FC = () => {
             active={activeSide === 'right'}
             tabs={rightTabs}
             activeTabId={rightActiveId}
+            clipboardEndpoint={fileClipboard?.endpointId}
             predictedDropRoute={predictedDrop?.side === 'right' ? predictedDrop.route : null}
             columnConfig={columnConfig}
             onChangeColumnConfig={setColumnConfig}
@@ -1250,6 +1317,7 @@ export const App: React.FC = () => {
           leftTab={getActiveTab('left')!}
           rightTab={getActiveTab('right')!}
           preferSnapshotDownload={preferSnapshotDownload}
+          serverToServer={serverToServer}
           onClose={() => setShowSyncDiff(false)}
           onSyncStarted={(count) => {
             showToast(t('toastSyncEnqueued', { count }));

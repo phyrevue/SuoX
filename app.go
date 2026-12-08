@@ -519,6 +519,7 @@ func (a *App) ExecuteSyncPlan(
 	direction syncdiff.SyncDirection,
 	entries []syncdiff.DiffEntry,
 	preferSnapshotDownload bool,
+	serverToServer transfer.ServerToServerPolicy,
 ) ([]store.TransferTask, error) {
 	if a.queue == nil {
 		return nil, errors.New("transfer queue not initialized")
@@ -527,6 +528,7 @@ func (a *App) ExecuteSyncPlan(
 	tasks := make([]store.TransferTask, 0, len(reqs))
 	for _, r := range reqs {
 		r.PreferSnapshotDownload = preferSnapshotDownload
+		r.ServerToServer = serverToServer
 		t, err := a.queue.Enqueue(a.ctx, r)
 		if err != nil {
 			return tasks, err
@@ -547,7 +549,12 @@ func (a *App) PredictTransferRoute(srcEndpoint, dstEndpoint string) transfer.S2S
 		return transfer.S2SRouteDecision{RouteMode: store.RouteSFTP, Reason: "Remote <-> Local pipelined SFTP"}
 	}
 	if srcEndpoint == dstEndpoint {
-		return transfer.S2SRouteDecision{RouteMode: store.RouteSameHost, Reason: "Same-host pure rename / two-phase commit"}
+		if ep, err := a.resolveEndpoint(srcEndpoint); err == nil {
+			if fs, ok := ep.FS.(*vfs.SftpFS); ok && fs.SupportsRemoteCopy() {
+				return transfer.S2SRouteDecision{RouteMode: store.RouteSameHostCopy, Reason: "Server-side copy"}
+			}
+		}
+		return transfer.S2SRouteDecision{RouteMode: store.RouteSFTP, Reason: "Same-site SFTP copy"}
 	}
 	if a.s2sProvider != nil {
 		return a.s2sProvider.Probe(a.ctx, store.TaskCopy, srcEndpoint, dstEndpoint)

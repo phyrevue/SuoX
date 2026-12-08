@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -332,10 +333,70 @@ type fakeS2SProvider struct {
 	delay      time.Duration
 	mu         sync.Mutex
 	openedList []*fakeS2STransport
+	probes     atomic.Int32
 }
 
 func (p *fakeS2SProvider) Probe(ctx context.Context, kind store.TaskKind, srcEndpoint, dstEndpoint string) S2SRouteDecision {
+	p.probes.Add(1)
 	return p.decision
+}
+
+func TestServerToServerPolicyAppliesPerFile(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		policy    ServerToServerPolicy
+		wantLarge bool
+	}{
+		{"disabled", ServerToServerPolicy{Disabled: true}, false},
+		{"none exceed the threshold", ServerToServerPolicy{MinBytes: 256}, false},
+		{"mixed directory", ServerToServerPolicy{MinBytes: 128}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, src, dst := newTestEnv(t)
+			for i, size := range []int{128, 256, 64, 256} {
+				writeRandomFile(t, filepath.Join(src, fmt.Sprintf("%d.bin", i)), size)
+			}
+			a := &mockFS{LocalFS: vfs.NewLocalFS(), customID: "sftp:a", kind: vfs.EndpointSFTP}
+			b := &mockFS{LocalFS: vfs.NewLocalFS(), customID: "sftp:b", kind: vfs.EndpointSFTP}
+			q := NewQueue(db, func(id string) (EndpointInfo, error) {
+				if id == a.ID() {
+					return EndpointInfo{FS: a}, nil
+				}
+				return EndpointInfo{FS: b}, nil
+			}, nil)
+			provider := &fakeS2SProvider{decision: S2SRouteDecision{RouteMode: store.RouteS2SPush}}
+			q.SetS2SProvider(provider)
+			task, err := q.Enqueue(t.Context(), EnqueueRequest{
+				Kind: store.TaskCopy, SrcEndpoint: a.ID(), DstEndpoint: b.ID(), SrcPath: src, DstDir: dst,
+				ServerToServer: tc.policy,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q.WaitTask(task.ID)
+			finished, err := db.GetTask(task.ID)
+			if err != nil || finished.State != store.StateDone || isServerToServer(finished.RouteMode) != tc.wantLarge {
+				t.Fatalf("unexpected task result: %+v, %v", finished, err)
+			}
+			items, err := db.ListItemsByTask(task.ID)
+			if err != nil || len(items) != 5 {
+				t.Fatalf("unexpected task items: %+v, %v", items, err)
+			}
+			for _, item := range items {
+				expected := tc.wantLarge && !item.IsDir && item.SourceSize > tc.policy.MinBytes
+				if isServerToServer(item.RouteMode) != expected {
+					t.Fatalf("wrong route for size %d: %s", item.SourceSize, item.RouteMode)
+				}
+			}
+			if tc.wantLarge {
+				if provider.probes.Load() != 1 || len(provider.openedList) != 1 || provider.openedList[0].calls.Load() != 2 {
+					t.Fatal("eligible files did not reuse one direct session")
+				}
+			} else if provider.probes.Load() != 0 || len(provider.openedList) != 0 {
+				t.Fatal("ineligible files triggered direct SSH setup")
+			}
+		})
+	}
 }
 
 func (p *fakeS2SProvider) Open(ctx context.Context, kind store.TaskKind, taskID string, mode store.RouteMode, srcEndpoint, dstEndpoint string) (S2STransport, error) {
