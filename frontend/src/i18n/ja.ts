@@ -1,6 +1,8 @@
 import type { I18nKey } from './zh.ts';
 
 export const ja: Record<I18nKey, string> = {
+  appName: 'SuoX',
+  appTagline: 'サーバー間直接転送とスナップショット対応の2ペイン SFTP/SSH クライアント',
   siteManager: 'サイト管理',
   quickConnect: 'クイック接続',
   dirCompare: 'ディレクトリ比較',
@@ -25,6 +27,11 @@ export const ja: Record<I18nKey, string> = {
   langToggleTip: '表示言語を切り替え',
   settingsBtn: '設定',
   settingsTitle: '環境設定',
+  settingsTabAppearance: '外観と言語',
+  settingsTabTransfer: '転送',
+  settingsTabEditor: 'エディタと操作',
+  settingsTabAbout: '更新と情報',
+  settingsUnlimited: '無制限',
   updateTitle: 'ソフトウェア更新',
   updateCheck: '更新を確認',
   updateChecking: '確認中…',
@@ -120,6 +127,8 @@ export const ja: Record<I18nKey, string> = {
   liveViewCopyAll: 'コピー',
   liveViewCopied: 'コピー済',
   liveViewOpenEditor: 'エディタで開く',
+  liveViewMaximize: 'ウィンドウを最大化',
+  liveViewRestore: '元のサイズに戻す',
   liveViewTruncatedHint: '大容量ファイルのため末尾のみ表示中（追記を追跡中）',
   liveViewBinaryHint: 'バイナリファイルのためテキスト表示できません。',
   liveViewEmpty: '（空のファイル）',

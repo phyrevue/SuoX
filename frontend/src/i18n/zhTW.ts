@@ -1,6 +1,8 @@
 import type { I18nKey } from './zh.ts';
 
 export const zhTW: Record<I18nKey, string> = {
+  appName: '雙梭（SuoX）',
+  appTagline: '雙欄 SFTP / SSH 用戶端，支援跨服直傳與快照下載',
   siteManager: '站台管理員',
   quickConnect: '快速連線',
   dirCompare: '目錄比對',
@@ -25,6 +27,11 @@ export const zhTW: Record<I18nKey, string> = {
   langToggleTip: '切換介面語言',
   settingsBtn: '設定',
   settingsTitle: '偏好設定',
+  settingsTabAppearance: '外觀與語言',
+  settingsTabTransfer: '傳輸與策略',
+  settingsTabEditor: '編輯器與導覽',
+  settingsTabAbout: '更新與關於',
+  settingsUnlimited: '不限',
   updateTitle: '軟體更新',
   updateCheck: '檢查更新',
   updateChecking: '正在檢查…',
@@ -120,6 +127,8 @@ export const zhTW: Record<I18nKey, string> = {
   liveViewCopyAll: '複製內容',
   liveViewCopied: '已複製',
   liveViewOpenEditor: '以編輯器開啟',
+  liveViewMaximize: '最大化視窗',
+  liveViewRestore: '還原視窗大小',
   liveViewTruncatedHint: '檔案較大，僅載入結尾內容（增量追蹤中）',
   liveViewBinaryHint: '偵測到二進位內容，無法以文字即時檢視。',
   liveViewEmpty: '（空檔案）',

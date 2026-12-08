@@ -167,6 +167,12 @@ export const App: React.FC = () => {
   const uiRef = useRef({ syncBrowsing, conflictPolicy, preferSnapshotDownload, serverToServer, editorCmd, noExtEditorCmd, homeDir, t });
   uiRef.current = { syncBrowsing, conflictPolicy, preferSnapshotDownload, serverToServer, editorCmd, noExtEditorCmd, homeDir, t };
 
+  useEffect(() => {
+    const title = t('appName');
+    document.title = title;
+    void api.setWindowTitle(title);
+  }, [locale, t]);
+
   // Apply theme attribute & Tailwind `dark` class cleanly for Light/Dark modes.
   useEffect(() => {
     localStorage.setItem('tuu-sftp-theme', theme);
@@ -805,6 +811,9 @@ export const App: React.FC = () => {
         return;
       }
 
+      const inFloatingWindow =
+        e.target instanceof HTMLElement && !!e.target.closest('[data-floating-window]');
+
       const anyModalOpen =
         showSiteManager ||
         showPalette ||
@@ -816,10 +825,9 @@ export const App: React.FC = () => {
         !!newFileModal ||
         !!renameModal ||
         !!deleteModal ||
-        !!openWithModal ||
-        !!liveViewModal;
+        !!openWithModal;
 
-      if ((inInput && !selectionTransfer) || anyModalOpen) {
+      if ((inInput && !selectionTransfer) || inFloatingWindow || anyModalOpen) {
         return;
       }
 
@@ -971,7 +979,6 @@ export const App: React.FC = () => {
     pasteEntries,
     newFileModal,
     openWithModal,
-    liveViewModal,
     renameModal,
     rowHeight,
     showPalette,
@@ -1007,9 +1014,11 @@ export const App: React.FC = () => {
       {/* Top Toolbar */}
       <header className="h-10 flex items-center justify-between gap-2 px-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] shrink-0 select-none">
         <div className="flex items-center gap-1.5 min-w-0">
-          <div className="flex items-center gap-1.5 font-semibold text-xs tracking-wide pr-2 mr-0.5 border-r border-[var(--border-subtle)] shrink-0">
-            <Shield className="w-4 h-4 text-blue-500" />
-            <span>双梭（SuoX）</span>
+          <div className="flex items-center gap-1.5 font-semibold text-xs tracking-wide pr-2.5 mr-0.5 border-r border-[var(--border-subtle)] shrink-0">
+            <span className="w-5 h-5 rounded-md bg-blue-500/12 border border-blue-500/25 flex items-center justify-center shrink-0">
+              <Shield className="w-3.5 h-3.5 text-blue-500" />
+            </span>
+            <span>{t('appName')}</span>
           </div>
 
           <button

@@ -26,6 +26,7 @@ interface WailsAppBindings {
   CheckForUpdate: () => Promise<UpdateInfo>;
   InstallUpdate: (version: string) => Promise<void>;
   OpenUpdateReleases: () => Promise<void>;
+  SetWindowTitle: (title: string) => Promise<void>;
   UnlockVault: (masterPassword: string) => Promise<void>;
   ListSites: () => Promise<Site[]>;
   SaveSite: (site: Site, secret: string) => Promise<Site>;
@@ -93,6 +94,10 @@ export const api = {
   checkForUpdate: () => app().CheckForUpdate(),
   installUpdate: (version: string) => app().InstallUpdate(version),
   openUpdateReleases: () => app().OpenUpdateReleases(),
+  setWindowTitle: (title: string) => {
+    const b = window.go?.main?.App;
+    return b?.SetWindowTitle ? b.SetWindowTitle(title) : Promise.resolve();
+  },
   unlockVault: (masterPassword: string) => app().UnlockVault(masterPassword),
   listSites: () => app().ListSites(),
   saveSite: (site: Site, secret: string) => app().SaveSite(site, secret),

@@ -41,3 +41,9 @@ func (a *App) OpenUpdateReleases() error {
 	runtime.BrowserOpenURL(a.ctx, update.LatestReleaseURL)
 	return nil
 }
+
+func (a *App) SetWindowTitle(title string) {
+	if a.ctx != nil && title != "" {
+		runtime.WindowSetTitle(a.ctx, title)
+	}
+}

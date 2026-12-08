@@ -1,5 +1,7 @@
 export const zh = {
   // Top bar
+  appName: '双梭（SuoX）',
+  appTagline: '双栏 SFTP / SSH 客户端，支持跨服直传与快照下载',
   siteManager: '站点管理器',
   quickConnect: '快速连接',
   dirCompare: '目录对比',
@@ -24,6 +26,11 @@ export const zh = {
   langToggleTip: '切换界面语言',
   settingsBtn: '设置',
   settingsTitle: '偏好设置',
+  settingsTabAppearance: '外观与语言',
+  settingsTabTransfer: '传输与策略',
+  settingsTabEditor: '编辑器与导航',
+  settingsTabAbout: '更新与关于',
+  settingsUnlimited: '不限',
   updateTitle: '软件更新',
   updateCheck: '检查更新',
   updateChecking: '正在检查…',
@@ -121,6 +128,8 @@ export const zh = {
   liveViewCopyAll: '复制内容',
   liveViewCopied: '已复制',
   liveViewOpenEditor: '编辑器打开',
+  liveViewMaximize: '最大化窗口',
+  liveViewRestore: '还原窗口大小',
   liveViewTruncatedHint: '文件较大，仅加载末尾内容（增量追踪中）',
   liveViewBinaryHint: '检测到二进制内容，无法以文本实时查看。',
   liveViewEmpty: '（空文件）',

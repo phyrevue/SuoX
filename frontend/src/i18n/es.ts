@@ -1,6 +1,8 @@
 import type { I18nKey } from './zh.ts';
 
 export const es: Record<I18nKey, string> = {
+  appName: 'SuoX',
+  appTagline: 'Cliente SFTP/SSH de doble panel con transferencia directa S2S e instantáneas',
   siteManager: 'Sitios',
   quickConnect: 'Conexión rápida',
   dirCompare: 'Comparar',
@@ -25,6 +27,11 @@ export const es: Record<I18nKey, string> = {
   langToggleTip: 'Cambiar idioma',
   settingsBtn: 'Ajustes',
   settingsTitle: 'Preferencias',
+  settingsTabAppearance: 'Apariencia',
+  settingsTabTransfer: 'Transferencias',
+  settingsTabEditor: 'Editor y teclas',
+  settingsTabAbout: 'Actualizaciones',
+  settingsUnlimited: 'Sin límite',
   updateTitle: 'Actualización de software',
   updateCheck: 'Buscar actualizaciones',
   updateChecking: 'Comprobando…',
@@ -120,6 +127,8 @@ export const es: Record<I18nKey, string> = {
   liveViewCopyAll: 'Copiar',
   liveViewCopied: 'Copiado',
   liveViewOpenEditor: 'Abrir en editor',
+  liveViewMaximize: 'Maximizar ventana',
+  liveViewRestore: 'Restaurar tamaño',
   liveViewTruncatedHint: 'Archivo grande: mostrando el final (siguiendo adiciones)',
   liveViewBinaryHint: 'Archivo binario detectado; no se puede mostrar como texto.',
   liveViewEmpty: '(archivo vacío)',

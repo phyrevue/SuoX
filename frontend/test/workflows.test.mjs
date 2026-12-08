@@ -13,6 +13,13 @@ import {
   isLocale,
   localeToHtmlLang,
 } from '../src/i18n/dictionaries.ts';
+import {
+  LIVE_VIEW_MIN_HEIGHT,
+  LIVE_VIEW_MIN_WIDTH,
+  defaultFloatingRect,
+  moveFloatingRect,
+  resizeFloatingRect,
+} from '../src/utils/floatingWindow.ts';
 
 test('late directory success or error cannot displace newer navigation', async () => {
   const requests = createLatestRequests();
@@ -148,4 +155,24 @@ test('detectLocale maps browser languages to supported SuoX locales', () => {
   assert.equal(detectLocale('en-US'), 'en');
   assert.equal(detectLocale('de-DE'), 'en');
   assert.equal(isLocale('de'), false);
+});
+
+test('floating window move and resize stay clamped within viewport and minimum bounds', () => {
+  const start = defaultFloatingRect(1360, 860);
+  assert.equal(start.w, 840);
+  assert.equal(start.h, 560);
+
+  const moved = moveFloatingRect(start, -2000, -500, 1360, 860);
+  assert.equal(moved.y, 0);
+  assert.ok(moved.x + moved.w >= 120);
+
+  const shrunkSE = resizeFloatingRect(start, 'se', -900, -900, 1360, 860);
+  assert.equal(shrunkSE.w, LIVE_VIEW_MIN_WIDTH);
+  assert.equal(shrunkSE.h, LIVE_VIEW_MIN_HEIGHT);
+
+  const grewNW = resizeFloatingRect(start, 'nw', -100, -80, 1360, 860);
+  assert.equal(grewNW.x + grewNW.w, start.x + start.w);
+  assert.equal(grewNW.y + grewNW.h, start.y + start.h);
+  assert.equal(grewNW.w, start.w + 100);
+  assert.equal(grewNW.h, start.h + 80);
 });

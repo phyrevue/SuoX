@@ -5,6 +5,8 @@ import {
   Copy,
   Eye,
   FileCode2,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RefreshCw,
@@ -13,12 +15,61 @@ import {
 import { api } from '../api/bridge';
 import type { Entry, PaneTab } from '../types/models';
 import { formatBytes } from '../utils/format';
-import { useModalA11y } from '../utils/useModalA11y';
+import {
+  clampFloatingRect,
+  defaultFloatingRect,
+  moveFloatingRect,
+  resizeFloatingRect,
+  type FloatingRect,
+  type ResizeEdge,
+} from '../utils/floatingWindow';
 import { useI18n } from '../i18n';
 
 const INITIAL_WINDOW_BYTES = 128 * 1024;
 const POLL_CHUNK_BYTES = 256 * 1024;
 const MAX_BUFFER_CHARS = 512 * 1024;
+const RECT_STORAGE_KEY = 'tuu-sftp-liveview-rect';
+
+function loadInitialRect(): FloatingRect {
+  const viewW = window.innerWidth;
+  const viewH = window.innerHeight;
+  try {
+    const raw = localStorage.getItem(RECT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<FloatingRect>;
+      if (
+        typeof parsed.x === 'number' &&
+        typeof parsed.y === 'number' &&
+        typeof parsed.w === 'number' &&
+        typeof parsed.h === 'number' &&
+        Number.isFinite(parsed.x) &&
+        Number.isFinite(parsed.y) &&
+        Number.isFinite(parsed.w) &&
+        Number.isFinite(parsed.h)
+      ) {
+        return clampFloatingRect(
+          { x: parsed.x, y: parsed.y, w: parsed.w, h: parsed.h },
+          viewW,
+          viewH,
+        );
+      }
+    }
+  } catch {
+    // Fall back to default centered geometry.
+  }
+  return defaultFloatingRect(viewW, viewH);
+}
+
+const RESIZE_HANDLES: ReadonlyArray<{ edge: ResizeEdge; className: string }> = [
+  { edge: 'n', className: 'top-0 left-2 right-2 h-1.5 cursor-ns-resize' },
+  { edge: 's', className: 'bottom-0 left-2 right-2 h-1.5 cursor-ns-resize' },
+  { edge: 'w', className: 'top-2 bottom-2 left-0 w-1.5 cursor-ew-resize' },
+  { edge: 'e', className: 'top-2 bottom-2 right-0 w-1.5 cursor-ew-resize' },
+  { edge: 'nw', className: 'top-0 left-0 w-3 h-3 cursor-nwse-resize' },
+  { edge: 'ne', className: 'top-0 right-0 w-3 h-3 cursor-nesw-resize' },
+  { edge: 'sw', className: 'bottom-0 left-0 w-3 h-3 cursor-nesw-resize' },
+  { edge: 'se', className: 'bottom-0 right-0 w-3.5 h-3.5 cursor-nwse-resize' },
+];
 
 interface LiveViewModalProps {
   tab: PaneTab;
@@ -38,7 +89,10 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
   const preRef = useRef<HTMLPreElement>(null);
   const offsetRef = useRef<number>(-1);
   const inFlightRef = useRef<boolean>(false);
-  useModalA11y(containerRef, onClose);
+
+  const [rect, setRect] = useState<FloatingRect>(() => loadInitialRect());
+  const [maximized, setMaximized] = useState(false);
+  const [interacting, setInteracting] = useState(false);
 
   const [content, setContent] = useState('');
   const [fileSize, setFileSize] = useState(entry.size);
@@ -50,6 +104,22 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
   const [autoScroll, setAutoScroll] = useState(true);
   const [intervalMs, setIntervalMs] = useState<number>(2000);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RECT_STORAGE_KEY, JSON.stringify(rect));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }, [rect]);
+
+  useEffect(() => {
+    const onResize = () => {
+      setRect((cur) => clampFloatingRect(cur, window.innerWidth, window.innerHeight));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const pollOnce = useCallback(async (forceReset = false) => {
     if (inFlightRef.current) return;
@@ -107,6 +177,69 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
     preRef.current.scrollTop = preRef.current.scrollHeight;
   }, [autoScroll, content]);
 
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || maximized) return;
+    if ((e.target as HTMLElement).closest('button, select, input, a')) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startRect = rect;
+    setInteracting(true);
+
+    const onMove = (ev: PointerEvent) => {
+      setRect(
+        moveFloatingRect(
+          startRect,
+          ev.clientX - startX,
+          ev.clientY - startY,
+          window.innerWidth,
+          window.innerHeight,
+        ),
+      );
+    };
+    const onUp = () => {
+      setInteracting(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const startResize = (edge: ResizeEdge) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || maximized) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startRect = rect;
+    setInteracting(true);
+
+    const onMove = (ev: PointerEvent) => {
+      setRect(
+        resizeFloatingRect(
+          startRect,
+          edge,
+          ev.clientX - startX,
+          ev.clientY - startY,
+          window.innerWidth,
+          window.innerHeight,
+        ),
+      );
+    };
+    const onUp = () => {
+      setInteracting(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
   const handleScroll = () => {
     const el = preRef.current;
     if (!el) return;
@@ -128,24 +261,44 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
     }
   };
 
+  const windowStyle: React.CSSProperties = maximized
+    ? { left: 12, top: 12, width: 'calc(100vw - 24px)', height: 'calc(100vh - 24px)' }
+    : { left: rect.x, top: rect.y, width: rect.w, height: rect.h };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ backgroundColor: 'var(--bg-overlay)' }}
-      onClick={onClose}
+      ref={containerRef}
+      data-floating-window="live-view"
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+      style={windowStyle}
+      className={`fixed z-50 flex flex-col bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-2xl text-[var(--text-primary)] overflow-hidden focus:outline-none ${
+        interacting ? 'select-none' : ''
+      }`}
     >
+      {/* Draggable Title Bar */}
       <div
-        ref={containerRef}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl h-[78vh] flex flex-col bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-2xl text-[var(--text-primary)] overflow-hidden"
+        onPointerDown={startDrag}
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest('button, select, input, a')) return;
+          setMaximized((m) => !m);
+        }}
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
+          maximized ? 'cursor-default' : 'cursor-move'
+        } select-none`}
       >
-        <div className="flex items-center gap-2 px-3.5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <Eye className="w-4 h-4 text-emerald-500 shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span className="text-[12px] font-semibold truncate">{entry.name}</span>
               <span
-                className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
                   paused
                     ? 'bg-[var(--bg-hover)] text-[var(--text-muted)]'
                     : 'bg-emerald-500/15 text-emerald-500'
@@ -153,7 +306,7 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
               >
                 {paused ? t('liveViewPaused') : t('liveViewLive')}
               </span>
-              <span className="text-[11px] font-mono text-[var(--text-muted)]">
+              <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
                 {formatBytes(fileSize)}
               </span>
             </div>
@@ -161,108 +314,133 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
               {tab.title}:{entry.path}
             </div>
           </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            <select
-              value={intervalMs}
-              onChange={(e) => setIntervalMs(Number(e.target.value))}
-              className="h-6 px-1.5 rounded bg-[var(--bg-input)] border border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] focus:outline-none"
-              aria-label={t('liveViewTitle')}
-            >
-              <option value={1000}>1s</option>
-              <option value={2000}>2s</option>
-              <option value={5000}>5s</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => setPaused((p) => !p)}
-              className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] flex items-center gap-1"
-            >
-              {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-              <span>{paused ? t('liveViewLive') : t('liveViewPaused')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void pollOnce(false)}
-              className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] flex items-center gap-1"
-              title={t('liveViewRefreshNow')}
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>{t('liveViewRefreshNow')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAutoScroll((prev) => {
-                  const next = !prev;
-                  if (next && preRef.current) {
-                    preRef.current.scrollTop = preRef.current.scrollHeight;
-                  }
-                  return next;
-                });
-              }}
-              className={`h-6 px-2 rounded border text-[11px] flex items-center gap-1 ${
-                autoScroll
-                  ? 'border-blue-500/60 bg-blue-500/15 text-blue-500'
-                  : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              <ArrowDownToLine className="w-3 h-3" />
-              <span>{t('liveViewFollow')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopy()}
-              disabled={!content}
-              className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[11px] flex items-center gap-1"
-            >
-              {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? t('liveViewCopied') : t('liveViewCopyAll')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenInEditor();
-              }}
-              className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] flex items-center gap-1"
-            >
-              <FileCode2 className="w-3 h-3 text-purple-500" />
-              <span>{t('liveViewOpenEditor')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
-              aria-label={t('syncClose')}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
         </div>
 
-        {(truncated || error) && (
-          <div className="px-3.5 py-1.5 text-[11px] border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2">
-            {error ? (
-              <span className="text-red-400 truncate">{error}</span>
-            ) : (
-              <span className="text-[var(--text-muted)]">{t('liveViewTruncatedHint')}</span>
-            )}
-          </div>
-        )}
-
-        <pre
-          ref={preRef}
-          onScroll={handleScroll}
-          className="flex-1 overflow-auto p-3.5 m-0 font-mono text-[12px] leading-relaxed bg-[var(--bg-canvas)] text-[var(--text-primary)] whitespace-pre select-text"
-        >
-          {loading
-            ? '…'
-            : binary
-              ? t('liveViewBinaryHint')
-              : content || t('liveViewEmpty')}
-        </pre>
+        <div className="flex flex-wrap items-center gap-1 shrink-0">
+          <select
+            value={intervalMs}
+            onChange={(e) => setIntervalMs(Number(e.target.value))}
+            className="h-6 px-1.5 rounded bg-[var(--bg-input)] border border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] focus:outline-none"
+            aria-label={t('liveViewTitle')}
+          >
+            <option value={1000}>1s</option>
+            <option value={2000}>2s</option>
+            <option value={5000}>5s</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setPaused((p) => !p)}
+            className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] flex items-center gap-1"
+          >
+            {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+            <span>{paused ? t('liveViewLive') : t('liveViewPaused')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void pollOnce(false)}
+            className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] flex items-center gap-1"
+            title={t('liveViewRefreshNow')}
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>{t('liveViewRefreshNow')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAutoScroll((prev) => {
+                const next = !prev;
+                if (next && preRef.current) {
+                  preRef.current.scrollTop = preRef.current.scrollHeight;
+                }
+                return next;
+              });
+            }}
+            className={`h-6 px-2 rounded border text-[11px] flex items-center gap-1 ${
+              autoScroll
+                ? 'border-blue-500/60 bg-blue-500/15 text-blue-500'
+                : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <ArrowDownToLine className="w-3 h-3" />
+            <span>{t('liveViewFollow')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            disabled={!content}
+            className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[11px] flex items-center gap-1"
+          >
+            {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+            <span>{copied ? t('liveViewCopied') : t('liveViewCopyAll')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenInEditor();
+            }}
+            className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] flex items-center gap-1"
+          >
+            <FileCode2 className="w-3 h-3 text-purple-500" />
+            <span>{t('liveViewOpenEditor')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMaximized((m) => !m)}
+            className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+            title={maximized ? t('liveViewRestore') : t('liveViewMaximize')}
+            aria-label={maximized ? t('liveViewRestore') : t('liveViewMaximize')}
+          >
+            {maximized ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+            aria-label={t('syncClose')}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
+
+      {(truncated || error) && (
+        <div className="px-3.5 py-1.5 text-[11px] border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2">
+          {error ? (
+            <span className="text-red-400 truncate">{error}</span>
+          ) : (
+            <span className="text-[var(--text-muted)]">{t('liveViewTruncatedHint')}</span>
+          )}
+        </div>
+      )}
+
+      <pre
+        ref={preRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-auto p-3.5 m-0 font-mono text-[12px] leading-relaxed bg-[var(--bg-canvas)] text-[var(--text-primary)] whitespace-pre select-text"
+      >
+        {loading
+          ? '…'
+          : binary
+            ? t('liveViewBinaryHint')
+            : content || t('liveViewEmpty')}
+      </pre>
+
+      {/* Edge & Corner Resize Handles */}
+      {!maximized &&
+        RESIZE_HANDLES.map(({ edge, className }) => (
+          <div
+            key={edge}
+            onPointerDown={startResize(edge)}
+            className={`absolute z-10 ${className}`}
+          />
+        ))}
+      {!maximized && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-1 bottom-1 w-2.5 h-2.5 border-r-2 border-b-2 border-[var(--border-strong)] opacity-70"
+        />
+      )}
     </div>
   );
 };
