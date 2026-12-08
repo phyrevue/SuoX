@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -148,12 +149,13 @@ func (q *Queue) Engine() *Engine {
 }
 
 type EnqueueRequest struct {
-	Kind           store.TaskKind       `json:"kind"`
-	SrcEndpoint    string               `json:"srcEndpoint"`
-	DstEndpoint    string               `json:"dstEndpoint"`
-	SrcPath        string               `json:"srcPath"`
-	DstDir         string               `json:"dstDir"`
-	ConflictPolicy store.ConflictPolicy `json:"conflictPolicy"`
+	Kind             store.TaskKind       `json:"kind"`
+	SrcEndpoint      string               `json:"srcEndpoint"`
+	DstEndpoint      string               `json:"dstEndpoint"`
+	SrcPath          string               `json:"srcPath"`
+	DstDir           string               `json:"dstDir"`
+	ConflictPolicy   store.ConflictPolicy `json:"conflictPolicy"`
+	SnapshotDownload bool                 `json:"snapshotDownload"`
 }
 
 func isSubPath(parent, child string) bool {
@@ -181,6 +183,13 @@ func (q *Queue) Enqueue(ctx context.Context, req EnqueueRequest) (store.Transfer
 	policy := req.ConflictPolicy
 	if policy == "" {
 		policy = store.ConflictResume
+	}
+	if req.SnapshotDownload {
+		if req.Kind != store.TaskCopy || srcEp.FS.Kind() != vfs.EndpointSFTP || dstEp.FS.Kind() != vfs.EndpointLocal ||
+			!os.FileMode(srcStat.Mode).IsRegular() || !safeEntryName(srcStat.Name) {
+			return store.TransferTask{}, errors.New("snapshot downloads require a regular SFTP file and a local destination")
+		}
+		policy = store.ConflictRename
 	}
 
 	srcClean := srcEp.FS.CleanPath(srcStat.Path)
@@ -265,17 +274,18 @@ func (q *Queue) Enqueue(ctx context.Context, req EnqueueRequest) (store.Transfer
 	}
 
 	task := store.TransferTask{
-		ID:             taskID,
-		Kind:           req.Kind,
-		SrcEndpoint:    req.SrcEndpoint,
-		DstEndpoint:    req.DstEndpoint,
-		SrcPath:        srcClean,
-		DstPath:        dstRoot,
-		IsDir:          srcStat.IsDir,
-		ConflictPolicy: policy,
-		RouteMode:      routeMode,
-		State:          store.StatePending,
-		TotalBytes:     totalBytes,
+		ID:               taskID,
+		Kind:             req.Kind,
+		SrcEndpoint:      req.SrcEndpoint,
+		DstEndpoint:      req.DstEndpoint,
+		SrcPath:          srcClean,
+		DstPath:          dstRoot,
+		IsDir:            srcStat.IsDir,
+		SnapshotDownload: req.SnapshotDownload,
+		ConflictPolicy:   policy,
+		RouteMode:        routeMode,
+		State:            store.StatePending,
+		TotalBytes:       totalBytes,
 	}
 
 	if err := q.db.CreateTaskWithItems(task, items); err != nil {
@@ -663,6 +673,10 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 		}
 
 		if it.State == store.StateDone {
+			if task.SnapshotDownload {
+				task.TotalBytes = it.SourceSize
+				task.DstPath = it.DstPath
+			}
 			if !it.Skipped {
 				doneBytes += it.SourceSize
 			}
@@ -693,6 +707,10 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 		}
 
 		updated, execErr := q.engine.ExecuteItemWithS2S(ctx, task, it, activeS2S)
+		if task.SnapshotDownload {
+			task.TotalBytes = updated.SourceSize
+			task.DstPath = updated.DstPath
+		}
 		// If an item fell back from S2S to Relay mid-directory, tear down S2S session and keep Relay for remaining items.
 		if activeS2S != nil && updated.RouteMode == store.RouteRelay {
 			_ = activeS2S.Close()

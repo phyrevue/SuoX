@@ -405,6 +405,16 @@ func (a *App) EnqueueTransfer(req transfer.EnqueueRequest) (store.TransferTask, 
 	return a.queue.Enqueue(a.ctx, req)
 }
 
+func (a *App) ChooseSnapshotDirectory(title string) (string, error) {
+	if a.ctx == nil {
+		return "", errors.New("application not initialized")
+	}
+	home, _ := os.UserHomeDir()
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: title, DefaultDirectory: home, CanCreateDirectories: true,
+	})
+}
+
 func (a *App) ListTasks() ([]store.TransferTask, error) {
 	if a.db == nil {
 		return nil, errors.New("database not initialized")

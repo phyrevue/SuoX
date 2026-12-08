@@ -171,6 +171,9 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 	case store.StateCommitting:
 		return e.recoverOrCommit(ctx, task, srcEp, dstEp, item)
 	}
+	if task.SnapshotDownload {
+		return e.downloadSnapshot(ctx, task, srcEp, dstEp, item)
+	}
 
 	useS2S := s2s != nil && (item.RouteMode == store.RouteS2SPush || item.RouteMode == store.RouteS2SPull)
 	if useS2S && item.SourceSampleHash != "" && item.SourceSampleHash != rsyncSourceSnapshot && !strings.HasPrefix(item.SourceSampleHash, fullSnapshotPrefix) {

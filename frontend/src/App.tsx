@@ -485,7 +485,7 @@ export const App: React.FC = () => {
   );
 
   const handleTransferPaths = useCallback(
-    async (srcEndpoint: string, paths: string[], dstEndpoint: string, dstDir: string, kind: TaskKind) => {
+    async (srcEndpoint: string, paths: string[], dstEndpoint: string, dstDir: string, kind: TaskKind, snapshotDownload = false) => {
       setPredictedDrop(null);
       for (const p of paths) {
         try {
@@ -496,6 +496,7 @@ export const App: React.FC = () => {
             srcPath: p,
             dstDir,
             conflictPolicy: uiRef.current.conflictPolicy,
+            snapshotDownload,
           });
           transferStore.prepend(task);
         } catch (err) {
@@ -505,6 +506,19 @@ export const App: React.FC = () => {
     },
     [showToast],
   );
+
+  const handleDownloadSnapshot = useCallback(async (tab: PaneTab, entries: Entry[], oppositeTab?: PaneTab) => {
+    try {
+      const destination = oppositeTab?.endpointId === 'local'
+        ? oppositeTab.path
+        : await api.chooseSnapshotDirectory(uiRef.current.t('ctxSnapshotDestination'));
+      if (destination) {
+        await handleTransferPaths(tab.endpointId, entries.map((entry) => entry.path), 'local', destination, 'copy', true);
+      }
+    } catch (err) {
+      showToast(uiRef.current.t('toastEnqueueFailed', { err: String(err) }));
+    }
+  }, [handleTransferPaths, showToast]);
 
   const launchFileEditor = useCallback(
     async (tab: PaneTab, entry: Entry, command: string) => {
@@ -656,6 +670,7 @@ export const App: React.FC = () => {
         onOpenWith: (tab, entry) => handleOpenWith(tab, entry),
         onCopyPath: (fullPath) => void handleCopyPath(fullPath),
         onRemove: (tab, entries) => setDeleteModal({ side, tab, entries }),
+        onDownloadSnapshot: (tab, entries) => void handleDownloadSnapshot(tab, entries, getActiveTab(opposite)),
         onTransferToOpposite: (tab, entries, kind) => {
           const dst = getActiveTab(opposite);
           if (dst) {
@@ -678,6 +693,7 @@ export const App: React.FC = () => {
       getActiveTab,
       handleCloseTab,
       handleCopyPath,
+      handleDownloadSnapshot,
       handleEditFile,
       handleHistoryMove,
       handleNewLocalTab,

@@ -55,6 +55,7 @@ export interface TransferTask {
   srcPath: string;
   dstPath: string;
   isDir: boolean;
+  snapshotDownload?: boolean;
   conflictPolicy: ConflictPolicy;
   routeMode: RouteMode;
   state: ItemState;
@@ -145,6 +146,7 @@ export interface EnqueueRequest {
   srcPath: string;
   dstDir: string;
   conflictPolicy: ConflictPolicy;
+  snapshotDownload?: boolean;
 }
 
 export type SortKey = 'name' | 'size' | 'mtime';

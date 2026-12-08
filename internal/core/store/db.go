@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS transfer_tasks (
 	src_path TEXT NOT NULL,
 	dst_path TEXT NOT NULL,
 	is_dir INTEGER NOT NULL DEFAULT 0,
+	snapshot_download INTEGER NOT NULL DEFAULT 0,
 	conflict_policy TEXT NOT NULL DEFAULT 'resume',
 	route_mode TEXT NOT NULL DEFAULT 'sftp',
 	state TEXT NOT NULL,
@@ -181,6 +182,16 @@ PRAGMA user_version = 3;
 			}
 		}
 		if _, err := d.sql.Exec(`PRAGMA user_version = 4;`); err != nil {
+			return fmt.Errorf("set sqlite user_version: %w", err)
+		}
+	}
+	if version < 5 {
+		if _, err := d.sql.Exec(`ALTER TABLE transfer_tasks ADD COLUMN snapshot_download INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			if !strings.Contains(err.Error(), "duplicate column name") {
+				return fmt.Errorf("migrate transfer_tasks.snapshot_download: %w", err)
+			}
+		}
+		if _, err := d.sql.Exec(`PRAGMA user_version = 5;`); err != nil {
 			return fmt.Errorf("set sqlite user_version: %w", err)
 		}
 	}

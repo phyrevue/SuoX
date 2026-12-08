@@ -102,6 +102,8 @@ const zh = {
   // Context menu (Xftp style)
   ctxOpen: '打开目录',
   ctxCopyToOther: '复制到对侧栏',
+  ctxDownloadSnapshot: '下载当前快照',
+  ctxSnapshotDestination: '选择快照下载目录',
   ctxMoveToOther: '移动到对侧栏',
   ctxEditLocal: '用本地编辑器编辑',
   ctxOpenWith: '选择打开方式…',
@@ -147,6 +149,7 @@ const zh = {
   clearFinished: '清除已完成',
   queueEmpty: '暂无传输任务 — 从一侧拖拽文件到另一侧，或选中后按 F5 复制 / F6 移动',
   kindCopy: '复制',
+  kindSnapshot: '快照下载',
   kindMove: '移动',
   pauseTip: '暂停（保留水位线，支持断点续传）',
   resumeTip: '从断点直接继续',
@@ -408,6 +411,8 @@ const en: Record<I18nKey, string> = {
 
   ctxOpen: 'Open Folder',
   ctxCopyToOther: 'Copy to Opposite Pane',
+  ctxDownloadSnapshot: 'Download Current Snapshot',
+  ctxSnapshotDestination: 'Choose a Snapshot Download Folder',
   ctxMoveToOther: 'Move to Opposite Pane',
   ctxEditLocal: 'Edit Locally with Auto-Sync',
   ctxOpenWith: 'Open With…',
@@ -451,6 +456,7 @@ const en: Record<I18nKey, string> = {
   clearFinished: 'Clear Finished',
   queueEmpty: 'No transfers yet — drag files across panes, or select and press F5 (Copy) / F6 (Move)',
   kindCopy: 'Copy',
+  kindSnapshot: 'Snapshot',
   kindMove: 'Move',
   pauseTip: 'Pause (keeps watermark for resume)',
   resumeTip: 'Resume from checkpoint',

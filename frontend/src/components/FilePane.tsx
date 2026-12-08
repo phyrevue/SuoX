@@ -11,6 +11,7 @@ import {
   Columns3,
   Copy,
   CornerLeftUp,
+  Download,
   Eye,
   EyeOff,
   FileCode2,
@@ -72,6 +73,7 @@ export interface PaneHandlers {
   onOpenWith: (tab: PaneTab, entry: Entry) => void;
   onCopyPath: (fullPath: string) => void;
   onRemove: (tab: PaneTab, entries: Entry[]) => void;
+  onDownloadSnapshot: (tab: PaneTab, entries: Entry[]) => void;
   onTransferToOpposite: (tab: PaneTab, entries: Entry[], kind: TaskKind) => void;
   onDropFiles: (payload: DragPayload, dstTab: PaneTab, targetDir: string, kind: TaskKind) => void;
   onDragStartCrossPane: (srcEndpoint: string) => void;
@@ -1172,6 +1174,18 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 <span>{t('ctxCopyToOther')}</span>
                 <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F5</span>
               </button>
+              {tab.endpointId.startsWith('sftp:') && selectedEntries.every((entry) => !entry.isDir && !entry.isSymlink) && (
+                <button
+                  onClick={() => {
+                    handlers.onDownloadSnapshot(tab, selectedEntries);
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <span>{t('ctxDownloadSnapshot')}</span>
+                </button>
+              )}
               <button
                 onClick={() => {
                   handlers.onTransferToOpposite(tab, selectedEntries, 'move');

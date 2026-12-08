@@ -74,7 +74,7 @@ const TaskRow: React.FC<{
         <div className="flex items-center gap-2 min-w-0 cursor-pointer" onClick={() => onToggleExpand(task.id)}>
           <span className={`px-1.5 py-0.5 text-[10px] rounded border shrink-0 ${rb.className}`}>{t(rb.key)}</span>
           <span className="px-1.5 py-0.5 text-[10px] rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] shrink-0">
-            {task.kind === 'move' ? t('kindMove') : t('kindCopy')}
+            {t(task.snapshotDownload ? 'kindSnapshot' : task.kind === 'move' ? 'kindMove' : 'kindCopy')}
           </span>
           <span
             className="font-mono truncate text-[var(--text-primary)]"

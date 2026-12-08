@@ -77,6 +77,7 @@ type TransferTask struct {
 	SrcPath          string         `json:"srcPath"`
 	DstPath          string         `json:"dstPath"`
 	IsDir            bool           `json:"isDir"`
+	SnapshotDownload bool           `json:"snapshotDownload,omitempty"`
 	ConflictPolicy   ConflictPolicy `json:"conflictPolicy"`
 	RouteMode        RouteMode      `json:"routeMode"`
 	State            ItemState      `json:"state"`
@@ -124,12 +125,12 @@ func insertTask(ex execer, task TransferTask) error {
 	task.UpdatedAt = now
 	_, err := ex.Exec(`
 		INSERT INTO transfer_tasks (
-			id, kind, src_endpoint, dst_endpoint, src_path, dst_path, is_dir,
+			id, kind, src_endpoint, dst_endpoint, src_path, dst_path, is_dir, snapshot_download,
 			conflict_policy, route_mode, state, total_bytes, transferred_bytes,
 			error_msg, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		task.ID, string(task.Kind), task.SrcEndpoint, task.DstEndpoint,
-		task.SrcPath, task.DstPath, boolToInt(task.IsDir),
+		task.SrcPath, task.DstPath, boolToInt(task.IsDir), boolToInt(task.SnapshotDownload),
 		string(task.ConflictPolicy), string(task.RouteMode), string(task.State),
 		task.TotalBytes, task.TransferredBytes, task.ErrorMsg,
 		task.CreatedAt, task.UpdatedAt,
@@ -165,10 +166,10 @@ func (d *DB) UpdateTask(task TransferTask) error {
 	_, err := d.sql.Exec(`
 		UPDATE transfer_tasks SET
 			route_mode = ?, state = ?, total_bytes = ?, transferred_bytes = ?,
-			error_msg = ?, updated_at = ?
+			error_msg = ?, updated_at = ?, dst_path = CASE WHEN snapshot_download != 0 THEN ? ELSE dst_path END
 		WHERE id = ?`,
 		string(task.RouteMode), string(task.State), task.TotalBytes,
-		task.TransferredBytes, task.ErrorMsg, task.UpdatedAt, task.ID,
+		task.TransferredBytes, task.ErrorMsg, task.UpdatedAt, task.DstPath, task.ID,
 	)
 	return err
 }
@@ -176,14 +177,14 @@ func (d *DB) UpdateTask(task TransferTask) error {
 func (d *DB) GetTask(id string) (TransferTask, error) {
 	var t TransferTask
 	var kind, cp, rm, st string
-	var isDir int
+	var isDir, snapshotDownload int
 	err := d.sql.QueryRow(`
-		SELECT id, kind, src_endpoint, dst_endpoint, src_path, dst_path, is_dir,
+		SELECT id, kind, src_endpoint, dst_endpoint, src_path, dst_path, is_dir, snapshot_download,
 		       conflict_policy, route_mode, state, total_bytes, transferred_bytes,
 		       error_msg, created_at, updated_at
 		FROM transfer_tasks WHERE id = ?`, id).Scan(
 		&t.ID, &kind, &t.SrcEndpoint, &t.DstEndpoint, &t.SrcPath, &t.DstPath,
-		&isDir, &cp, &rm, &st, &t.TotalBytes, &t.TransferredBytes,
+		&isDir, &snapshotDownload, &cp, &rm, &st, &t.TotalBytes, &t.TransferredBytes,
 		&t.ErrorMsg, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
@@ -191,6 +192,7 @@ func (d *DB) GetTask(id string) (TransferTask, error) {
 	}
 	t.Kind = TaskKind(kind)
 	t.IsDir = isDir != 0
+	t.SnapshotDownload = snapshotDownload != 0
 	t.ConflictPolicy = ConflictPolicy(cp)
 	t.RouteMode = RouteMode(rm)
 	t.State = ItemState(st)
@@ -199,7 +201,7 @@ func (d *DB) GetTask(id string) (TransferTask, error) {
 
 func (d *DB) ListTasks() ([]TransferTask, error) {
 	rows, err := d.sql.Query(`
-		SELECT id, kind, src_endpoint, dst_endpoint, src_path, dst_path, is_dir,
+		SELECT id, kind, src_endpoint, dst_endpoint, src_path, dst_path, is_dir, snapshot_download,
 		       conflict_policy, route_mode, state, total_bytes, transferred_bytes,
 		       error_msg, created_at, updated_at
 		FROM transfer_tasks
@@ -213,16 +215,17 @@ func (d *DB) ListTasks() ([]TransferTask, error) {
 	for rows.Next() {
 		var t TransferTask
 		var kind, cp, rm, st string
-		var isDir int
+		var isDir, snapshotDownload int
 		if err := rows.Scan(
 			&t.ID, &kind, &t.SrcEndpoint, &t.DstEndpoint, &t.SrcPath, &t.DstPath,
-			&isDir, &cp, &rm, &st, &t.TotalBytes, &t.TransferredBytes,
+			&isDir, &snapshotDownload, &cp, &rm, &st, &t.TotalBytes, &t.TransferredBytes,
 			&t.ErrorMsg, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		t.Kind = TaskKind(kind)
 		t.IsDir = isDir != 0
+		t.SnapshotDownload = snapshotDownload != 0
 		t.ConflictPolicy = ConflictPolicy(cp)
 		t.RouteMode = RouteMode(rm)
 		t.State = ItemState(st)

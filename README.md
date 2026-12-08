@@ -11,8 +11,8 @@
 从 [GitHub Releases](https://github.com/phyrevue/SuoX/releases) 下载对应的 Linux 压缩包。`linux-amd64` 适用于 x86-64，运行时需要 glibc 2.34 或以上、GTK 3 和 WebKitGTK 4.1。库的包名可查询 [Wails 的 Linux 依赖说明](https://v2.wails.io/docs/guides/linux-distro-support/)。
 
 ```sh
-tar -xzf SuoX-0.1.1-linux-amd64.tar.gz
-cd SuoX-0.1.1-linux-amd64
+tar -xzf SuoX-0.1.2-linux-amd64.tar.gz
+cd SuoX-0.1.2-linux-amd64
 ./suox
 ```
 
@@ -32,6 +32,12 @@ cd SuoX-0.1.1-linux-amd64
 - 密码方式需要在接收 SSH 登录的站点保存密码，并在该站点的「密码跨服直传的发起站点」中选择获准发起连接的站点。发起端会短暂收到目标站点的密码，因此只应选择受信任的站点。
 
 直传会严格验证 SSH 主机密钥。`rsync` 直传的普通复制使用 `rsync` 自带的传输校验，移动任务保留全量 SHA-256 校验后再处理源文件。
+
+## 下载当前快照
+
+右键远程文件，选择「下载当前快照」。若对侧显示本地目录，文件会下载到该目录，否则会提示选择目录。多选文件时每个文件单独捕获，同名目标会自动改名。
+
+快照以打开文件时的长度为界，适用于不断追加的 CSV 和通过原子替换更新的 JSON。SuoX 会核对所捕获范围的 SHA-256；如果范围内的数据在读取期间被截断或改写，任务会失败，可以点击继续重新捕获。快照保留捕获时的原始字节，普通复制和移动仍使用各自的完整性校验规则。
 
 ## 从源码构建
 

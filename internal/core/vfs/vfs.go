@@ -46,6 +46,11 @@ type WriteAtCloser interface {
 	Sync() error
 }
 
+type SnapshotReader interface {
+	io.ReaderAt
+	io.Closer
+}
+
 type FileSystem interface {
 	ID() string
 	Kind() EndpointKind

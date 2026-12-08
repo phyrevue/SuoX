@@ -68,8 +68,8 @@ CREATE TABLE transfer_items (
 		t.Fatalf("upsert item with is_dir: %v", err)
 	}
 	var version int
-	if err := db.sql.QueryRow(`PRAGMA user_version;`).Scan(&version); err != nil || version != 4 {
-		t.Fatalf("user_version = %d (err %v), want 4", version, err)
+	if err := db.sql.QueryRow(`PRAGMA user_version;`).Scan(&version); err != nil || version != 5 {
+		t.Fatalf("user_version = %d (err %v), want 5", version, err)
 	}
 }
 
@@ -90,8 +90,8 @@ func TestMigrateToleratesPreVersionedDatabaseWithColumn(t *testing.T) {
 	}
 	defer func() { _ = db2.Close() }()
 	var version int
-	if err := db2.sql.QueryRow(`PRAGMA user_version;`).Scan(&version); err != nil || version != 4 {
-		t.Fatalf("user_version = %d (err %v), want 4", version, err)
+	if err := db2.sql.QueryRow(`PRAGMA user_version;`).Scan(&version); err != nil || version != 5 {
+		t.Fatalf("user_version = %d (err %v), want 5", version, err)
 	}
 }
 

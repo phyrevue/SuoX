@@ -38,6 +38,7 @@ interface WailsAppBindings {
   RenamePath: (endpointID: string, oldPath: string, newName: string) => Promise<void>;
   RemovePath: (endpointID: string, targetPath: string, recursive: boolean) => Promise<void>;
   EnqueueTransfer: (req: EnqueueRequest) => Promise<TransferTask>;
+  ChooseSnapshotDirectory: (title: string) => Promise<string>;
   ListTasks: () => Promise<TransferTask[]>;
   ListTaskItems: (taskID: string) => Promise<TransferItem[]>;
   PauseTask: (taskID: string) => Promise<void>;
@@ -101,6 +102,7 @@ export const api = {
   renamePath: (endpointID: string, oldPath: string, newName: string) => app().RenamePath(endpointID, oldPath, newName),
   removePath: (endpointID: string, targetPath: string, recursive: boolean) => app().RemovePath(endpointID, targetPath, recursive),
   enqueueTransfer: (req: EnqueueRequest) => app().EnqueueTransfer(req),
+  chooseSnapshotDirectory: (title: string) => app().ChooseSnapshotDirectory(title),
   listTasks: () => app().ListTasks(),
   listTaskItems: (taskID: string) => app().ListTaskItems(taskID),
   pauseTask: (taskID: string) => app().PauseTask(taskID),
