@@ -149,13 +149,14 @@ func (q *Queue) Engine() *Engine {
 }
 
 type EnqueueRequest struct {
-	Kind             store.TaskKind       `json:"kind"`
-	SrcEndpoint      string               `json:"srcEndpoint"`
-	DstEndpoint      string               `json:"dstEndpoint"`
-	SrcPath          string               `json:"srcPath"`
-	DstDir           string               `json:"dstDir"`
-	ConflictPolicy   store.ConflictPolicy `json:"conflictPolicy"`
-	SnapshotDownload bool                 `json:"snapshotDownload"`
+	Kind                   store.TaskKind       `json:"kind"`
+	SrcEndpoint            string               `json:"srcEndpoint"`
+	DstEndpoint            string               `json:"dstEndpoint"`
+	SrcPath                string               `json:"srcPath"`
+	DstDir                 string               `json:"dstDir"`
+	ConflictPolicy         store.ConflictPolicy `json:"conflictPolicy"`
+	SnapshotDownload       bool                 `json:"snapshotDownload"`
+	PreferSnapshotDownload bool                 `json:"preferSnapshotDownload"`
 }
 
 func isSubPath(parent, child string) bool {
@@ -184,12 +185,16 @@ func (q *Queue) Enqueue(ctx context.Context, req EnqueueRequest) (store.Transfer
 	if policy == "" {
 		policy = store.ConflictResume
 	}
+	isDownload := req.Kind == store.TaskCopy && srcEp.FS.Kind() == vfs.EndpointSFTP && dstEp.FS.Kind() == vfs.EndpointLocal
+	regularFile := os.FileMode(srcStat.Mode).IsRegular() && safeEntryName(srcStat.Name)
+	snapshotDownload := req.PreferSnapshotDownload && isDownload &&
+		(regularFile || (srcStat.IsDir && !srcStat.IsSymlink && safeEntryName(srcStat.Name)))
 	if req.SnapshotDownload {
-		if req.Kind != store.TaskCopy || srcEp.FS.Kind() != vfs.EndpointSFTP || dstEp.FS.Kind() != vfs.EndpointLocal ||
-			!os.FileMode(srcStat.Mode).IsRegular() || !safeEntryName(srcStat.Name) {
+		if !isDownload || !regularFile {
 			return store.TransferTask{}, errors.New("snapshot downloads require a regular SFTP file and a local destination")
 		}
 		policy = store.ConflictRename
+		snapshotDownload = true
 	}
 
 	srcClean := srcEp.FS.CleanPath(srcStat.Path)
@@ -281,7 +286,7 @@ func (q *Queue) Enqueue(ctx context.Context, req EnqueueRequest) (store.Transfer
 		SrcPath:          srcClean,
 		DstPath:          dstRoot,
 		IsDir:            srcStat.IsDir,
-		SnapshotDownload: req.SnapshotDownload,
+		SnapshotDownload: snapshotDownload,
 		ConflictPolicy:   policy,
 		RouteMode:        routeMode,
 		State:            store.StatePending,
@@ -625,6 +630,12 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 		q.emitTaskState(task)
 		return
 	}
+	if task.SnapshotDownload && task.IsDir {
+		task.TotalBytes = 0
+		for _, item := range items {
+			task.TotalBytes += item.SourceSize
+		}
+	}
 
 	// Open one task-isolated S2S session (reused across all files of a directory task) if routed to S2S.
 	var activeS2S S2STransport
@@ -673,7 +684,7 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 		}
 
 		if it.State == store.StateDone {
-			if task.SnapshotDownload {
+			if task.SnapshotDownload && !task.IsDir {
 				task.TotalBytes = it.SourceSize
 				task.DstPath = it.DstPath
 			}
@@ -706,10 +717,17 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 			}
 		}
 
+		if task.SnapshotDownload {
+			task.TransferredBytes = doneBytes
+		}
 		updated, execErr := q.engine.ExecuteItemWithS2S(ctx, task, it, activeS2S)
 		if task.SnapshotDownload {
-			task.TotalBytes = updated.SourceSize
-			task.DstPath = updated.DstPath
+			if task.IsDir {
+				task.TotalBytes += updated.SourceSize - it.SourceSize
+			} else {
+				task.TotalBytes = updated.SourceSize
+				task.DstPath = updated.DstPath
+			}
 		}
 		// If an item fell back from S2S to Relay mid-directory, tear down S2S session and keep Relay for remaining items.
 		if activeS2S != nil && updated.RouteMode == store.RouteRelay {

@@ -147,6 +147,7 @@ export interface EnqueueRequest {
   dstDir: string;
   conflictPolicy: ConflictPolicy;
   snapshotDownload?: boolean;
+  preferSnapshotDownload?: boolean;
 }
 
 export type SortKey = 'name' | 'size' | 'mtime';

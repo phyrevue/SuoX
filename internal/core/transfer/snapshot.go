@@ -17,7 +17,7 @@ import (
 var ErrSnapshotChanged = errors.New("snapshot: captured bytes changed while reading; retry to take a new snapshot")
 
 type snapshotSource interface {
-	OpenSnapshot(context.Context, string) (vfs.SnapshotReader, int64, error)
+	OpenSnapshot(context.Context, string) (vfs.SnapshotReader, os.FileInfo, error)
 }
 
 func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, src, dst EndpointInfo, item store.TransferItem) (store.TransferItem, error) {
@@ -25,7 +25,12 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 	if !ok || task.Kind != store.TaskCopy || dst.FS.Kind() != vfs.EndpointLocal {
 		return e.failItem(item, errors.New("snapshot downloads require an SFTP source and a local destination"))
 	}
-	reader, length, err := fs.OpenSnapshot(ctx, item.SrcPath)
+	if item.ConflictPolicy == store.ConflictSkip && item.State == store.StatePending {
+		if _, err := dst.FS.Stat(ctx, item.DstPath); err == nil {
+			return e.finishSkipped(ctx, task, dst.FS, item)
+		}
+	}
+	reader, info, err := fs.OpenSnapshot(ctx, item.SrcPath)
 	if err != nil {
 		if ctx.Err() != nil {
 			return item, ctx.Err()
@@ -33,6 +38,11 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 		return e.failItem(item, fmt.Errorf("open snapshot source: %w", err))
 	}
 	defer reader.Close()
+	length := info.Size()
+	total := task.TotalBytes + length - item.SourceSize
+	if !task.IsDir {
+		total = length
+	}
 
 	parent := dst.FS.Dir(item.DstPath)
 	if err := dst.FS.MkdirAll(ctx, parent); err != nil {
@@ -46,13 +56,16 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 	// A retry captures the current file from byte zero. A verified commit is resumed by the normal commit path.
 	item.SourceSize = length
 	item.CommittedOffset = 0
-	item.ConflictPolicy = store.ConflictRename
 	item.ErrorMsg = ""
 	item.State = store.StateTransferring
 	if err := e.db.UpsertItem(item); err != nil {
 		return item, err
 	}
-	stage, err := os.OpenFile(item.StagePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	perm := info.Mode().Perm()
+	if perm == 0 {
+		perm = 0o644
+	}
+	stage, err := os.OpenFile(item.StagePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return e.failItem(item, fmt.Errorf("create snapshot staging file: %w", err))
 	}
@@ -66,20 +79,20 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 
 	progress := ProgressEvent{
 		TaskID: task.ID, ItemID: item.ID, RouteMode: item.RouteMode,
-		State: store.StateTransferring, TotalBytes: length,
+		State: store.StateTransferring, TotalBytes: total, TransferredBytes: task.TransferredBytes,
 	}
 	e.emit(progress)
 	lastReport := time.Now()
 	digest, err := hashSnapshotPrefix(ctx, reader, length, stage, func(transferred int64) {
 		if time.Since(lastReport) >= 250*time.Millisecond {
-			progress.TransferredBytes = transferred
+			progress.TransferredBytes = task.TransferredBytes + transferred
 			e.emit(progress)
 			lastReport = time.Now()
 		}
 	})
 	if err == nil {
 		progress.State = store.StateVerifying
-		progress.TransferredBytes = length
+		progress.TransferredBytes = task.TransferredBytes + length
 		e.emit(progress)
 		var actual string
 		actual, err = hashSnapshotPrefix(ctx, reader, length, io.Discard, nil)

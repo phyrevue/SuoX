@@ -58,6 +58,7 @@ interface WailsAppBindings {
     rightDir: string,
     direction: SyncDirection,
     entries: DiffEntry[],
+    preferSnapshotDownload: boolean,
   ) => Promise<TransferTask[]>;
   PredictTransferRoute: (srcEndpoint: string, dstEndpoint: string) => Promise<RouteDecision>;
 }
@@ -123,7 +124,8 @@ export const api = {
     rightDir: string,
     direction: SyncDirection,
     entries: DiffEntry[],
-  ) => app().ExecuteSyncPlan(leftEndpoint, leftDir, rightEndpoint, rightDir, direction, entries),
+    preferSnapshotDownload: boolean,
+  ) => app().ExecuteSyncPlan(leftEndpoint, leftDir, rightEndpoint, rightDir, direction, entries, preferSnapshotDownload),
   predictTransferRoute: (srcEndpoint: string, dstEndpoint: string) =>
     app().PredictTransferRoute(srcEndpoint, dstEndpoint),
 

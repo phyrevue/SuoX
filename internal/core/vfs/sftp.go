@@ -384,13 +384,13 @@ func (s *SftpFS) OpenRead(ctx context.Context, p string, offset int64) (io.ReadC
 }
 
 // OpenSnapshot measures the opened handle, which stays valid if the path is atomically replaced.
-func (s *SftpFS) OpenSnapshot(ctx context.Context, p string) (SnapshotReader, int64, error) {
+func (s *SftpFS) OpenSnapshot(ctx context.Context, p string) (SnapshotReader, os.FileInfo, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	f, err := s.client.Open(s.CleanPath(p))
 	if err != nil {
-		return nil, 0, mapSftpErr(err)
+		return nil, nil, mapSftpErr(err)
 	}
 	reader := &ctxFile{f: f, ctx: ctx, abort: func() { _ = s.client.Close() }}
 	var info os.FileInfo
@@ -401,13 +401,13 @@ func (s *SftpFS) OpenSnapshot(ctx context.Context, p string) (SnapshotReader, in
 	})
 	if err != nil {
 		_ = reader.Close()
-		return nil, 0, mapSftpErr(err)
+		return nil, nil, mapSftpErr(err)
 	}
 	if !info.Mode().IsRegular() || info.Size() < 0 {
 		_ = reader.Close()
-		return nil, 0, errors.New("snapshot downloads require a regular file")
+		return nil, nil, errors.New("snapshot downloads require a regular file")
 	}
-	return reader, info.Size(), nil
+	return reader, info, nil
 }
 
 func (s *SftpFS) OpenWriteAt(ctx context.Context, p string, perm os.FileMode) (WriteAtCloser, error) {

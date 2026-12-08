@@ -95,6 +95,9 @@ export const App: React.FC = () => {
     if (saved && ['resume', 'overwrite', 'skip', 'rename'].includes(saved)) return saved;
     return 'resume';
   });
+  const [preferSnapshotDownload, setPreferSnapshotDownload] = useState(
+    () => localStorage.getItem('tuu-sftp-snapshot-downloads') !== '0',
+  );
 
   const [showSiteManager, setShowSiteManager] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
@@ -150,8 +153,8 @@ export const App: React.FC = () => {
 
   const tabsRef = useRef({ leftTabs, rightTabs, leftActiveId, rightActiveId });
   tabsRef.current = { leftTabs, rightTabs, leftActiveId, rightActiveId };
-  const uiRef = useRef({ syncBrowsing, conflictPolicy, editorCmd, noExtEditorCmd, homeDir, t });
-  uiRef.current = { syncBrowsing, conflictPolicy, editorCmd, noExtEditorCmd, homeDir, t };
+  const uiRef = useRef({ syncBrowsing, conflictPolicy, preferSnapshotDownload, editorCmd, noExtEditorCmd, homeDir, t });
+  uiRef.current = { syncBrowsing, conflictPolicy, preferSnapshotDownload, editorCmd, noExtEditorCmd, homeDir, t };
 
   // Apply theme attribute & Tailwind `dark` class cleanly for Light/Dark modes.
   useEffect(() => {
@@ -163,6 +166,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     localStorage.setItem('tuu-sftp-conflict-policy', conflictPolicy);
   }, [conflictPolicy]);
+
+  useEffect(() => {
+    localStorage.setItem('tuu-sftp-snapshot-downloads', preferSnapshotDownload ? '1' : '0');
+  }, [preferSnapshotDownload]);
 
   useEffect(() => {
     localStorage.setItem('tuu-sftp-vim-mode', vimMode ? '1' : '0');
@@ -487,6 +494,7 @@ export const App: React.FC = () => {
   const handleTransferPaths = useCallback(
     async (srcEndpoint: string, paths: string[], dstEndpoint: string, dstDir: string, kind: TaskKind, snapshotDownload = false) => {
       setPredictedDrop(null);
+      const { conflictPolicy, preferSnapshotDownload } = uiRef.current;
       for (const p of paths) {
         try {
           const task = await api.enqueueTransfer({
@@ -495,8 +503,9 @@ export const App: React.FC = () => {
             dstEndpoint,
             srcPath: p,
             dstDir,
-            conflictPolicy: uiRef.current.conflictPolicy,
+            conflictPolicy,
             snapshotDownload,
+            preferSnapshotDownload,
           });
           transferStore.prepend(task);
         } catch (err) {
@@ -683,8 +692,8 @@ export const App: React.FC = () => {
             );
           }
         },
-        onDropFiles: (payload: DragPayload, dstTab: PaneTab, targetDir: string, kind: TaskKind) =>
-          void handleTransferPaths(payload.endpointId, payload.paths, dstTab.endpointId, targetDir, kind),
+        onDropCopy: (payload: DragPayload, dstTab: PaneTab, targetDir: string) =>
+          void handleTransferPaths(payload.endpointId, payload.paths, dstTab.endpointId, targetDir, 'copy'),
         onDragStartCrossPane: (srcEp) => void predictRouteOnDrag(srcEp, opposite),
         onDragEndCrossPane: () => setPredictedDrop(null),
       };
@@ -714,11 +723,14 @@ export const App: React.FC = () => {
     () => ({
       onPause: (id) => void runTaskAction(() => api.pauseTask(id)),
       onResume: (id) => void runTaskAction(() => api.resumeTask(id)),
+      onDownloadSnapshot: (task) => void handleTransferPaths(
+        task.srcEndpoint, [task.srcPath], 'local', parentDir(task.dstPath), 'copy', true,
+      ),
       onCancel: (id) => void runTaskAction(() => api.cancelTask(id)),
       onDelete: (id) => void runTaskAction(() => api.deleteTask(id)),
       onClearFinished: () => void runTaskAction(() => api.clearFinishedTasks()),
     }),
-    [runTaskAction],
+    [handleTransferPaths, runTaskAction],
   );
 
   // Global keyboard shortcuts tailored for Xftp / niri workflows.
@@ -726,6 +738,8 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const selectionTransfer = e.target instanceof HTMLInputElement && e.target.type === 'checkbox' &&
+        (e.key === 'F5' || e.key === 'F6');
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -756,7 +770,7 @@ export const App: React.FC = () => {
         !!deleteModal ||
         !!openWithModal;
 
-      if (inInput || anyModalOpen) {
+      if ((inInput && !selectionTransfer) || anyModalOpen) {
         return;
       }
 
@@ -855,12 +869,13 @@ export const App: React.FC = () => {
         e.preventDefault();
         const ent = curTab.entries.find((x) => x.path === curTab.selectedPaths[0]);
         if (ent && !ent.isDir) void handleEditFile(curTab, ent);
-      } else if (e.key === 'F5' && oppTab && curTab.selectedPaths.length > 0) {
+      } else if ((e.key === 'F5' || e.key === 'F6') && oppTab && curTab.selectedPaths.length > 0) {
         e.preventDefault();
-        void handleTransferPaths(curTab.endpointId, curTab.selectedPaths, oppTab.endpointId, oppTab.path, 'copy');
-      } else if (e.key === 'F6' && oppTab && curTab.selectedPaths.length > 0) {
-        e.preventDefault();
-        void handleTransferPaths(curTab.endpointId, curTab.selectedPaths, oppTab.endpointId, oppTab.path, 'move');
+        const selection = new Set(curTab.selectedPaths);
+        const paths = getVisible().filter((entry) => selection.has(entry.path)).map((entry) => entry.path);
+        if (paths.length > 0) {
+          void handleTransferPaths(curTab.endpointId, paths, oppTab.endpointId, oppTab.path, e.key === 'F5' ? 'copy' : 'move');
+        }
       } else if (e.key === 'F7') {
         e.preventDefault();
         setMkdirModal({ side: activeSide, tab: curTab });
@@ -1049,6 +1064,8 @@ export const App: React.FC = () => {
         onChangeLocale={setLocale}
         conflictPolicy={conflictPolicy}
         onChangeConflictPolicy={setConflictPolicy}
+        preferSnapshotDownload={preferSnapshotDownload}
+        onChangePreferSnapshotDownload={setPreferSnapshotDownload}
         fontSize={fontSize}
         onChangeFontSize={setFontSize}
         editorCmd={editorCmd}
@@ -1105,7 +1122,7 @@ export const App: React.FC = () => {
       </main>
 
       {/* Bottom Transfer Drawer */}
-      <TransferDrawer actions={taskActions} />
+      <TransferDrawer actions={taskActions} preferSnapshotDownload={preferSnapshotDownload} />
 
       {/* Global Custom Themed Tooltip Layer */}
       <TooltipLayer />
@@ -1232,6 +1249,7 @@ export const App: React.FC = () => {
         <SyncDiffModal
           leftTab={getActiveTab('left')!}
           rightTab={getActiveTab('right')!}
+          preferSnapshotDownload={preferSnapshotDownload}
           onClose={() => setShowSyncDiff(false)}
           onSyncStarted={(count) => {
             showToast(t('toastSyncEnqueued', { count }));

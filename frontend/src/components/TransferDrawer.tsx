@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Download,
   Eraser,
   ListChecks,
   Pause,
@@ -37,6 +38,7 @@ function verifyMeta(mode: string): { label: I18nKey; tip: I18nKey } | null {
 export interface TaskActions {
   onPause: (taskId: string) => void;
   onResume: (taskId: string) => void;
+  onDownloadSnapshot: (task: TransferTask) => void;
   onCancel: (taskId: string) => void;
   onDelete: (taskId: string) => void;
   onClearFinished: () => void;
@@ -44,6 +46,7 @@ export interface TaskActions {
 
 interface TransferDrawerProps {
   actions: TaskActions;
+  preferSnapshotDownload: boolean;
 }
 
 const TaskRow: React.FC<{
@@ -52,8 +55,9 @@ const TaskRow: React.FC<{
   expanded: boolean;
   items?: TransferItem[];
   actions: TaskActions;
+  preferSnapshotDownload: boolean;
   onToggleExpand: (taskId: string) => void;
-}> = React.memo(({ task, bps, expanded, items, actions, onToggleExpand }) => {
+}> = React.memo(({ task, bps, expanded, items, actions, preferSnapshotDownload, onToggleExpand }) => {
   const { t } = useI18n();
   const pct =
     task.totalBytes > 0
@@ -67,6 +71,11 @@ const TaskRow: React.FC<{
   // Only treat as actively running when backend reports running=true; stale persisted tasks offer direct Resume.
   const isRunning = !isTerminal && RUNNING_STATES.has(task.state) && task.running === true;
   const canResume = !isTerminal && !isRunning;
+  const canDownloadSnapshot = task.state === 'failed' && !isRunning && !task.snapshotDownload && !task.isDir &&
+    task.srcEndpoint.startsWith('sftp:') && task.dstEndpoint === 'local' &&
+    (task.errorMsg.startsWith('transfer: source file changed') ||
+      task.errorMsg.startsWith('transfer: integrity checksum mismatch before commit'));
+  const resumeAsSnapshot = preferSnapshotDownload && canDownloadSnapshot && task.kind === 'copy';
 
   return (
     <div className="px-3 py-1.5 text-xs">
@@ -102,9 +111,9 @@ const TaskRow: React.FC<{
           )}
           {canResume && (
             <button
-              onClick={() => actions.onResume(task.id)}
+              onClick={() => resumeAsSnapshot ? actions.onDownloadSnapshot(task) : actions.onResume(task.id)}
               className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-emerald-500"
-              title={t('resumeTip')}
+              title={t(resumeAsSnapshot ? 'resumeAsSnapshotTip' : 'resumeTip')}
             >
               <Play className="w-3.5 h-3.5" />
             </button>
@@ -149,7 +158,17 @@ const TaskRow: React.FC<{
       {task.errorMsg && (
         <div className="mt-1 flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-300">
           <AlertTriangle className="w-3 h-3 shrink-0" />
-          <span className="truncate">{task.errorMsg}</span>
+          <span className="min-w-0 truncate">{task.errorMsg}</span>
+          {canDownloadSnapshot && (
+            <button
+              type="button"
+              onClick={() => actions.onDownloadSnapshot(task)}
+              className="ml-1 flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-blue-600 hover:bg-[var(--bg-hover)] dark:text-blue-400"
+            >
+              <Download className="h-3 w-3" />
+              {t('ctxDownloadSnapshot')}
+            </button>
+          )}
         </div>
       )}
 
@@ -197,7 +216,7 @@ function clampDrawerHeight(h: number): number {
   return Math.round(Math.max(MIN_DRAWER_HEIGHT, Math.min(maxDrawerHeight(), h)));
 }
 
-export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actions }) => {
+export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actions, preferSnapshotDownload }) => {
   const { t } = useI18n();
   const tasks = useTransferTasks();
   const speeds = useTransferSpeeds();
@@ -393,6 +412,7 @@ export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actio
                 expanded={expandedTaskId === task.id}
                 items={taskItems[task.id]}
                 actions={actions}
+                preferSnapshotDownload={preferSnapshotDownload}
                 onToggleExpand={toggleExpand}
               />
             ))

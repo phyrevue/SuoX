@@ -13,6 +13,7 @@ import { useI18n, type I18nKey } from '../i18n';
 interface SyncDiffModalProps {
   leftTab: PaneTab;
   rightTab: PaneTab;
+  preferSnapshotDownload: boolean;
   onClose: () => void;
   onSyncStarted: (count: number) => void;
 }
@@ -37,6 +38,7 @@ function statusMeta(st: DiffStatus): { key: I18nKey; cls: string } {
 export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
   leftTab,
   rightTab,
+  preferSnapshotDownload,
   onClose,
   onSyncStarted,
 }) => {
@@ -123,6 +125,7 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
         rightTab.path,
         direction,
         planned,
+        preferSnapshotDownload,
       );
       onSyncStarted(tasks.length);
       onClose();

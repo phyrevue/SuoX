@@ -32,6 +32,8 @@ interface SettingsPopoverProps {
   onChangeLocale: (locale: Locale) => void;
   conflictPolicy: ConflictPolicy;
   onChangeConflictPolicy: (policy: ConflictPolicy) => void;
+  preferSnapshotDownload: boolean;
+  onChangePreferSnapshotDownload: (enabled: boolean) => void;
   fontSize: number;
   onChangeFontSize: (size: number) => void;
   editorCmd: string;
@@ -66,6 +68,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   onChangeLocale,
   conflictPolicy,
   onChangeConflictPolicy,
+  preferSnapshotDownload,
+  onChangePreferSnapshotDownload,
   fontSize,
   onChangeFontSize,
   editorCmd,
@@ -202,6 +206,21 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             </>
           )}
         </section>
+
+        <label className="flex items-start justify-between gap-3">
+          <span className="min-w-0">
+            <span className="block text-[11px] font-medium text-[var(--text-primary)]">{t('settingsSnapshotDownload')}</span>
+            <span className="mt-0.5 block text-[10px] text-[var(--text-muted)]">{t('settingsSnapshotDownloadDesc')}</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            aria-label={t('settingsSnapshotDownload')}
+            checked={preferSnapshotDownload}
+            onChange={(event) => onChangePreferSnapshotDownload(event.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-blue-600"
+          />
+        </label>
 
         {/* Theme picker */}
         <div className="space-y-1.5">

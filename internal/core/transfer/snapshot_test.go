@@ -20,12 +20,30 @@ type snapshotTestFS struct {
 	onRead func() error
 }
 
-func (s *snapshotTestFS) OpenSnapshot(ctx context.Context, path string) (vfs.SnapshotReader, int64, error) {
-	reader, length, err := s.SftpFS.OpenSnapshot(ctx, path)
-	if err != nil || s.onRead == nil {
-		return reader, length, err
+func newSnapshotSFTP(t *testing.T) *snapshotTestFS {
+	t.Helper()
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() { _ = clientConn.Close(); _ = serverConn.Close() })
+	server, err := sftp.NewServer(serverConn)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return &mutatingSnapshotReader{SnapshotReader: reader, mutate: s.onRead}, length, nil
+	go func() { _ = server.Serve() }()
+	t.Cleanup(func() { _ = server.Close() })
+	client, err := sftp.NewClientPipe(clientConn, clientConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return &snapshotTestFS{SftpFS: vfs.NewSftpFS("snapshot-test", client, nil)}
+}
+
+func (s *snapshotTestFS) OpenSnapshot(ctx context.Context, path string) (vfs.SnapshotReader, os.FileInfo, error) {
+	reader, info, err := s.SftpFS.OpenSnapshot(ctx, path)
+	if err != nil || s.onRead == nil {
+		return reader, info, err
+	}
+	return &mutatingSnapshotReader{SnapshotReader: reader, mutate: s.onRead}, info, nil
 }
 
 type mutatingSnapshotReader struct {
@@ -85,21 +103,10 @@ func TestSnapshotDownloadFromChangingSFTPFile(t *testing.T) {
 			if err := os.WriteFile(dstPath, []byte("existing local file"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			clientConn, serverConn := net.Pipe()
-			server, err := sftp.NewServer(serverConn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			go func() { _ = server.Serve() }()
-			t.Cleanup(func() { _ = server.Close() })
-			client, err := sftp.NewClientPipe(clientConn, clientConn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = client.Close() })
-			remote := &snapshotTestFS{SftpFS: vfs.NewSftpFS("snapshot-test", client, nil), onRead: func() error {
+			remote := newSnapshotSFTP(t)
+			remote.onRead = func() error {
 				return tc.mutate(remotePath, tc.updated)
-			}}
+			}
 			local := vfs.NewLocalFS()
 			q := NewQueue(db, func(id string) (EndpointInfo, error) {
 				if id == remote.ID() {
@@ -145,5 +152,68 @@ func TestSnapshotDownloadFromChangingSFTPFile(t *testing.T) {
 				t.Fatalf("incorrect verified snapshot evidence: %+v", item)
 			}
 		})
+	}
+}
+
+func TestPreferredSnapshotDirectoryPreservesConflictPolicyAndTotals(t *testing.T) {
+	db, src, dst := newTestEnv(t)
+	remote := newSnapshotSFTP(t)
+	local := vfs.NewLocalFS()
+	q := NewQueue(db, func(id string) (EndpointInfo, error) {
+		if id == remote.ID() {
+			return EndpointInfo{FS: remote}, nil
+		}
+		return EndpointInfo{FS: local}, nil
+	}, nil)
+	const oldCSV = "bytes\n1\n"
+	const newCSV = oldCSV + "2\n"
+	sourceFile := filepath.Join(src, "b.csv")
+	dstRoot := filepath.Join(dst, filepath.Base(src))
+	if err := os.Mkdir(dstRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, contents := range map[string]string{
+		filepath.Join(src, "a.json"): "{}", sourceFile: oldCSV,
+		filepath.Join(dstRoot, "a.json"): "old target",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remote.onRead = func() error { return os.WriteFile(sourceFile, []byte(newCSV), 0o600) }
+	task, err := q.Enqueue(context.Background(), EnqueueRequest{
+		Kind: store.TaskCopy, SrcEndpoint: remote.ID(), DstEndpoint: local.ID(), SrcPath: src, DstDir: dst,
+		PreferSnapshotDownload: true, ConflictPolicy: store.ConflictOverwrite,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.WaitTask(task.ID)
+	finished, err := db.GetTask(task.ID)
+	total := int64(len("{}") + len(newCSV))
+	if err != nil || finished.State != store.StateDone || !finished.SnapshotDownload || !finished.IsDir ||
+		finished.ConflictPolicy != store.ConflictOverwrite || finished.DstPath != dstRoot ||
+		finished.TotalBytes != total || finished.TransferredBytes != total {
+		t.Fatalf("snapshot directory result = %+v, %v", finished, err)
+	}
+	for name, value := range map[string]string{"a.json": "{}", "b.csv": newCSV} {
+		if body, err := os.ReadFile(filepath.Join(dstRoot, name)); err != nil || string(body) != value {
+			t.Fatalf("snapshot %s = %q, %v; want %q", name, body, err, value)
+		}
+	}
+	remote.onRead = func() error { return errors.New("non-snapshot tasks must not open a snapshot") }
+	for _, request := range []EnqueueRequest{
+		{Kind: store.TaskCopy, SrcEndpoint: remote.ID(), DstEndpoint: local.ID(), SrcPath: sourceFile, DstDir: dst},
+		{Kind: store.TaskMove, SrcEndpoint: remote.ID(), DstEndpoint: local.ID(), SrcPath: sourceFile, DstDir: dst, PreferSnapshotDownload: true},
+	} {
+		task, err := q.Enqueue(context.Background(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.WaitTask(task.ID)
+		finished, err := db.GetTask(task.ID)
+		if err != nil || finished.SnapshotDownload || finished.State != store.StateDone {
+			t.Fatalf("regular %s result = %+v, %v", request.Kind, finished, err)
+		}
 	}
 }

@@ -19,6 +19,7 @@ import {
   Folder,
   FolderPlus,
   HardDrive,
+  ListChecks,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -75,7 +76,7 @@ export interface PaneHandlers {
   onRemove: (tab: PaneTab, entries: Entry[]) => void;
   onDownloadSnapshot: (tab: PaneTab, entries: Entry[]) => void;
   onTransferToOpposite: (tab: PaneTab, entries: Entry[], kind: TaskKind) => void;
-  onDropFiles: (payload: DragPayload, dstTab: PaneTab, targetDir: string, kind: TaskKind) => void;
+  onDropCopy: (payload: DragPayload, dstTab: PaneTab, targetDir: string) => void;
   onDragStartCrossPane: (srcEndpoint: string) => void;
   onDragEndCrossPane: () => void;
 }
@@ -108,6 +109,7 @@ interface FilePaneProps {
 
 interface RowHandlers {
   onClick: (e: React.MouseEvent, entry: Entry, index: number) => void;
+  onCheck: (entry: Entry, index: number) => void;
   onDoubleClick: (entry: Entry) => void;
   onContextMenu: (e: React.MouseEvent, entry: Entry, index: number) => void;
   onDragStart: (e: React.DragEvent, entry: Entry) => void;
@@ -121,6 +123,7 @@ const FileRow: React.FC<{
   entry: Entry;
   index: number;
   isSelected: boolean;
+  selectionMode: boolean;
   isDropTarget: boolean;
   showSize: boolean;
   showPerms: boolean;
@@ -129,7 +132,7 @@ const FileRow: React.FC<{
   rowHeight: number;
   rowHandlers: RowHandlers;
 }> = React.memo(
-  ({ entry, index, isSelected, isDropTarget, showSize, showPerms, showMtime, fontSize, rowHeight, rowHandlers }) => {
+  ({ entry, index, isSelected, selectionMode, isDropTarget, showSize, showPerms, showMtime, fontSize, rowHeight, rowHandlers }) => {
     const metaFontSize = Math.max(10, fontSize - 1);
     const iconCls = fontSize >= 15 ? 'w-4 h-4 shrink-0' : 'w-3.5 h-3.5 shrink-0';
     return (
@@ -157,6 +160,18 @@ const FileRow: React.FC<{
       >
         <td className="py-0.5 pl-2.5 pr-2 max-w-0">
           <div className="flex items-center gap-2 min-w-0">
+            {selectionMode && (
+              <input
+                type="checkbox"
+                aria-label={entry.name}
+                checked={isSelected}
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                onChange={() => rowHandlers.onCheck(entry, index)}
+                className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-blue-600"
+              />
+            )}
             <FileIcon entry={entry} className={iconCls} />
             <span className="truncate font-mono" style={{ fontSize: `${fontSize}px` }}>
               {entry.name}
@@ -221,8 +236,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
   const [pathInput, setPathInput] = useState(tab?.path ?? '/');
   const [pathBarWidth, setPathBarWidth] = useState(360);
   const [collapsedMenuOpen, setCollapsedMenuOpen] = useState(false);
-  const [dragOver, setDragOver] = useState<'copy' | 'move' | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const [dropRowPath, setDropRowPath] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [colMenu, setColMenu] = useState<ColumnMenuState | null>(null);
   const [resizingCol, setResizingCol] = useState<OptionalColumnKey | null>(null);
@@ -309,6 +325,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
     () => visibleEntries.filter((e) => selectedSet.has(e.path)),
     [visibleEntries, selectedSet],
   );
+  const allVisibleSelected = visibleEntries.length > 0 && selectedEntries.length === visibleEntries.length;
   const selectedFileStats = useMemo(() => {
     let bytes = 0;
     let fileCount = 0;
@@ -341,7 +358,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
     (e: React.DragEvent, targetDir: string) => {
       e.preventDefault();
       e.stopPropagation();
-      setDragOver(null);
+      setDragOver(false);
       setDropRowPath(null);
       handlers.onDragEndCrossPane();
       const raw = e.dataTransfer.getData('application/x-tuu-sftp');
@@ -353,13 +370,34 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
         if (payload.fromPane === side && targetDir === cur.path && payload.endpointId === cur.endpointId) {
           return;
         }
-        handlers.onDropFiles(payload, cur, targetDir, e.shiftKey ? 'move' : 'copy');
+        handlers.onDropCopy(payload, cur, targetDir);
       } catch {
         // Ignore malformed external drag payloads.
       }
     },
     [handlers, side],
   );
+
+  const handlePaneDragOver = useCallback((e: React.DragEvent, targetDir?: string) => {
+    if (!e.dataTransfer.types.includes('application/x-tuu-sftp')) return;
+    e.preventDefault();
+    if (targetDir !== undefined) {
+      e.stopPropagation();
+      setDropRowPath(targetDir);
+    }
+    e.dataTransfer.dropEffect = 'copy';
+    setDragOver(true);
+  }, []);
+
+  const toggleEntrySelection = useCallback((entry: Entry, index: number) => {
+    const { tab: cur, selectedEntries: visibleSelection } = paneRef.current;
+    if (!cur) return;
+    handlers.onFocusPane();
+    const next = new Set(selectionMode ? visibleSelection.map((item) => item.path) : cur.selectedPaths);
+    if (next.has(entry.path)) next.delete(entry.path);
+    else next.add(entry.path);
+    handlers.onSelectionChange(cur.id, [...next], index);
+  }, [handlers, selectionMode]);
 
   const rowHandlers = useMemo<RowHandlers>(
     () => ({
@@ -368,13 +406,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
         if (!cur) return;
         handlers.onFocusPane();
         if (e.ctrlKey || e.metaKey) {
-          const next = new Set(cur.selectedPaths);
-          if (next.has(entry.path)) {
-            next.delete(entry.path);
-          } else {
-            next.add(entry.path);
-          }
-          handlers.onSelectionChange(cur.id, Array.from(next), index);
+          toggleEntrySelection(entry, index);
         } else if (e.shiftKey && cur.focusedIndex >= 0 && cur.focusedIndex < list.length) {
           const lo = Math.min(cur.focusedIndex, index);
           const hi = Math.max(cur.focusedIndex, index);
@@ -383,10 +415,13 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
             list.slice(lo, hi + 1).map((x) => x.path),
             index,
           );
+        } else if (selectionMode) {
+          toggleEntrySelection(entry, index);
         } else {
           handlers.onSelectionChange(cur.id, [entry.path], index);
         }
       },
+      onCheck: toggleEntrySelection,
       onDoubleClick: (entry) => {
         const cur = paneRef.current.tab;
         if (!cur) return;
@@ -418,32 +453,20 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
         const paths = sel.has(entry.path) && selEntries.length > 0 ? selEntries.map((x) => x.path) : [entry.path];
         const payload: DragPayload = { fromPane: side, endpointId: cur.endpointId, paths };
         e.dataTransfer.setData('application/x-tuu-sftp', JSON.stringify(payload));
-        e.dataTransfer.effectAllowed = 'copyMove';
+        e.dataTransfer.effectAllowed = 'copy';
         handlers.onDragStartCrossPane(cur.endpointId);
       },
       onDragEnd: () => handlers.onDragEndCrossPane(),
       onDragOver: (e, entry) => {
-        if (!entry.isDir || !e.dataTransfer.types.includes('application/x-tuu-sftp')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        setDropRowPath(entry.path);
-        setDragOver(e.shiftKey ? 'move' : 'copy');
+        if (entry.isDir) handlePaneDragOver(e, entry.path);
       },
       onDragLeave: (entry) => setDropRowPath((cur) => (cur === entry.path ? null : cur)),
       onDrop: (e, entry) => {
         if (entry.isDir) handleDropIntoDir(e, entry.path);
       },
     }),
-    [handlers, side, handleDropIntoDir],
+    [handlers, side, handleDropIntoDir, handlePaneDragOver, selectionMode, toggleEntrySelection],
   );
-
-  const handlePaneDragOver = useCallback((e: React.DragEvent) => {
-    if (!e.dataTransfer.types.includes('application/x-tuu-sftp')) return;
-    e.preventDefault();
-    const kind: 'copy' | 'move' = e.shiftKey ? 'move' : 'copy';
-    e.dataTransfer.dropEffect = kind;
-    setDragOver(kind);
-  }, []);
 
   const openPaneContextMenu = useCallback(
     (e: React.MouseEvent) => {
@@ -571,7 +594,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
       onDragOver={handlePaneDragOver}
       onDragLeave={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-          setDragOver(null);
+          setDragOver(false);
           setDropRowPath(null);
         }
       }}
@@ -827,6 +850,16 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
 
         <div className="flex items-center shrink-0">
           <button
+            type="button"
+            aria-pressed={selectionMode}
+            title={t('multiSelect')}
+            onClick={() => setSelectionMode((value) => !value)}
+            className={`h-7 flex items-center gap-1 rounded-md px-1.5 text-[11px] hover:bg-[var(--bg-hover)] ${selectionMode ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400' : 'text-[var(--text-muted)]'}`}
+          >
+            <ListChecks className="h-3.5 w-3.5" />
+            {t('multiSelect')}
+          </button>
+          <button
             onClick={() => handlers.onRefresh(tab.id)}
             className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
             title={t('refreshTip')}
@@ -885,6 +918,24 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
               >
                 <div className="h-full pl-2.5 pr-2 flex items-center justify-between gap-1">
                   <span className="flex items-center gap-1 truncate">
+                    {selectionMode && (
+                      <input
+                        type="checkbox"
+                        aria-label={t('selectVisibleFiles')}
+                        checked={allVisibleSelected}
+                        disabled={visibleEntries.length === 0}
+                        ref={(input) => {
+                          if (input) input.indeterminate = selectedEntries.length > 0 && !allVisibleSelected;
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          handlers.onFocusPane();
+                          const paths = e.target.checked ? visibleEntries.map((item) => item.path) : [];
+                          handlers.onSelectionChange(tab.id, paths, paths.length > 0 ? 0 : -1);
+                        }}
+                        className="mr-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-blue-600"
+                      />
+                    )}
                     <span className="truncate">{t('colName')}</span>
                     {renderSortIcon('name')}
                   </span>
@@ -973,13 +1024,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
               <tr
                 style={{ height: `${rowHeight}px` }}
                 onDoubleClick={() => handlers.onNavigate(tab.id, parentPath)}
-                onDragOver={(e) => {
-                  if (!e.dataTransfer.types.includes('application/x-tuu-sftp')) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDropRowPath(parentPath);
-                  setDragOver(e.shiftKey ? 'move' : 'copy');
-                }}
+                onDragOver={(e) => handlePaneDragOver(e, parentPath)}
                 onDragLeave={() => setDropRowPath((cur) => (cur === parentPath ? null : cur))}
                 onDrop={(e) => handleDropIntoDir(e, parentPath)}
                 className={`cursor-pointer ${
@@ -1012,6 +1057,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 entry={entry}
                 index={startIdx + localIdx}
                 isSelected={selectedSet.has(entry.path)}
+                selectionMode={selectionMode}
                 isDropTarget={entry.isDir && dropRowPath === entry.path}
                 showSize={columnConfig.visible.size}
                 showPerms={columnConfig.visible.perms}
@@ -1080,7 +1126,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
         <div className="absolute inset-0 bg-blue-500/10 border-2 border-dashed border-blue-500 flex items-center justify-center pointer-events-none z-20">
           <div className="px-4 py-3 rounded-lg bg-[var(--bg-surface)]/95 border border-blue-500/60 text-xs text-[var(--text-primary)] shadow-xl max-w-md text-center space-y-1.5">
             <div className="text-sm font-semibold">
-              {dragOver === 'move' ? t('dropTitleMove') : t('dropTitleCopy')} {t('dropInto')}{' '}
+              {t('dropTitleCopy')} {t('dropInto')}{' '}
               <span className="font-mono text-blue-600 dark:text-blue-300">
                 {isRemote ? tab.title : t('localTabTitle')}:{tab.path}
               </span>
@@ -1093,7 +1139,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 </span>
               </div>
             )}
-            <div className="text-[11px] text-[var(--text-muted)]">{t('dropShiftHint')}</div>
+            <div className="text-[11px] text-[var(--text-muted)]">{t('dropFolderHint')}</div>
           </div>
         </div>
       )}

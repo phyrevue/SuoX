@@ -518,6 +518,7 @@ func (a *App) ExecuteSyncPlan(
 	leftEndpoint, leftDir, rightEndpoint, rightDir string,
 	direction syncdiff.SyncDirection,
 	entries []syncdiff.DiffEntry,
+	preferSnapshotDownload bool,
 ) ([]store.TransferTask, error) {
 	if a.queue == nil {
 		return nil, errors.New("transfer queue not initialized")
@@ -525,6 +526,7 @@ func (a *App) ExecuteSyncPlan(
 	reqs := syncdiff.BuildSyncPlan(leftEndpoint, leftDir, rightEndpoint, rightDir, direction, entries)
 	tasks := make([]store.TransferTask, 0, len(reqs))
 	for _, r := range reqs {
+		r.PreferSnapshotDownload = preferSnapshotDownload
 		t, err := a.queue.Enqueue(a.ctx, r)
 		if err != nil {
 			return tasks, err
