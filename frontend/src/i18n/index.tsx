@@ -4,7 +4,6 @@ export type Locale = 'zh' | 'en';
 
 const zh = {
   // Top bar
-  appTag: 'v0.3 · S2S',
   siteManager: '站点管理器',
   quickConnect: '快速连接',
   dirCompare: '目录对比',
@@ -29,6 +28,18 @@ const zh = {
   langToggleTip: 'Switch to English',
   settingsBtn: '设置',
   settingsTitle: '偏好设置',
+  updateTitle: '软件更新',
+  updateCheck: '检查更新',
+  updateChecking: '正在检查…',
+  updateCurrent: '当前已是最新版本。',
+  updateAvailable: '发现新版本 {version}。',
+  updateTarget: '将替换 {path}，下次启动生效。',
+  updateInstall: '下载并安装',
+  updateInstalling: '正在下载和校验…',
+  updateInstalled: '{version} 已安装，下次启动生效。',
+  updateCheckFailed: '检查更新失败：{err}',
+  updateInstallFailed: '安装失败：{err}',
+  updateReleasePage: '打开 GitHub 发布页',
   settingsAppearance: '外观主题',
   settingsLanguage: '界面语言',
   settingsConflict: '传输冲突策略',
@@ -301,7 +312,6 @@ const zh = {
 export type I18nKey = keyof typeof zh;
 
 const en: Record<I18nKey, string> = {
-  appTag: 'v0.3 · S2S',
   siteManager: 'Sites',
   quickConnect: 'Quick Connect',
   dirCompare: 'Compare',
@@ -326,6 +336,18 @@ const en: Record<I18nKey, string> = {
   langToggleTip: '切换到简体中文',
   settingsBtn: 'Settings',
   settingsTitle: 'Preferences',
+  updateTitle: 'Software Update',
+  updateCheck: 'Check for Updates',
+  updateChecking: 'Checking…',
+  updateCurrent: 'SuoX is up to date.',
+  updateAvailable: '{version} is available.',
+  updateTarget: 'Replaces {path} the next time SuoX starts.',
+  updateInstall: 'Download and Install',
+  updateInstalling: 'Downloading and verifying…',
+  updateInstalled: '{version} is installed and will run on the next launch.',
+  updateCheckFailed: 'Could not check for updates: {err}',
+  updateInstallFailed: 'Could not install the update: {err}',
+  updateReleasePage: 'Open GitHub Releases',
   settingsAppearance: 'Appearance',
   settingsLanguage: 'Language',
   settingsConflict: 'Conflict Policy',

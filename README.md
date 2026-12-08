@@ -11,12 +11,18 @@
 从 [GitHub Releases](https://github.com/phyrevue/SuoX/releases) 下载对应的 Linux 压缩包。`linux-amd64` 适用于 x86-64，运行时需要 glibc 2.34 或以上、GTK 3 和 WebKitGTK 4.1。库的包名可查询 [Wails 的 Linux 依赖说明](https://v2.wails.io/docs/guides/linux-distro-support/)。
 
 ```sh
-tar -xzf SuoX-0.1.0-linux-amd64.tar.gz
-cd SuoX-0.1.0-linux-amd64
+tar -xzf SuoX-0.1.1-linux-amd64.tar.gz
+cd SuoX-0.1.1-linux-amd64
 ./suox
 ```
 
 从 TUU-SFTP 升级时，SuoX 继续使用 `${XDG_CONFIG_HOME:-$HOME/.config}/tuu-sftp` 和原有的系统钥匙环条目，已有站点、密码和传输记录可直接沿用。
+
+### 应用内更新
+
+打开「设置 → 软件更新 → 检查更新」，查询 GitHub 上最新的正式版。如果当前 Linux 安装可写且发布页有对应架构的运行包，可点击「下载并安装」。SuoX 会比对 `SHA256SUMS`，校验通过后替换当前程序，下次启动时生效。对于系统管理的安装，可打开 GitHub 发布页手动更新。
+
+要供应用内更新使用，正式版标签需为 `vX.Y.Z`，并与 `wails.json` 的 `productVersion` 一致。发布页应附上 `SuoX-X.Y.Z-linux-amd64.tar.gz`（其他架构使用对应后缀）和 `SHA256SUMS`。压缩包内的可执行文件路径为 `SuoX-X.Y.Z-linux-amd64/suox`，校验文件中需要包含该压缩包的 SHA-256。
 
 ## 启用跨服直传
 

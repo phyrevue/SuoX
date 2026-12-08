@@ -122,6 +122,7 @@ export interface ConnectResult {
 }
 
 export interface BootstrapInfo {
+  appVersion: string;
   homeDir: string;
   vaultMode: 'system_keyring' | 'local_vault' | '';
   vaultUnlocked: boolean;
@@ -129,6 +130,12 @@ export interface BootstrapInfo {
   sites: Site[];
   tasks: TransferTask[];
   initError?: string;
+}
+
+export interface UpdateInfo {
+  latestVersion: string;
+  available: boolean;
+  installPath?: string;
 }
 
 export interface EnqueueRequest {

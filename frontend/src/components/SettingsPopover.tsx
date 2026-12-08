@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -8,11 +8,13 @@ import {
   Minus,
   Palette,
   Plus,
+  RefreshCw,
   SlidersHorizontal,
   Type,
   X,
 } from 'lucide-react';
-import type { ConflictPolicy, EditorCandidate, ThemeName } from '../types/models';
+import { api } from '../api/bridge';
+import type { ConflictPolicy, EditorCandidate, ThemeName, UpdateInfo } from '../types/models';
 import { useI18n, type Locale } from '../i18n';
 
 export const DEFAULT_FONT_SIZE = 12;
@@ -21,6 +23,7 @@ export const MAX_FONT_SIZE = 18;
 
 interface SettingsPopoverProps {
   open: boolean;
+  appVersion: string;
   onClose: () => void;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
   theme: ThemeName;
@@ -54,6 +57,7 @@ const THEME_OPTIONS: {
 
 export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   open,
+  appVersion,
   onClose,
   anchorRef,
   theme,
@@ -74,6 +78,44 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 }) => {
   const { t } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
+  const [update, setUpdate] = useState<UpdateInfo>();
+  const [updateAction, setUpdateAction] = useState<'checking' | 'installing'>();
+  const [updateError, setUpdateError] = useState('');
+  const [installedVersion, setInstalledVersion] = useState('');
+
+  async function checkForUpdate() {
+    setUpdateAction('checking');
+    setUpdate(undefined);
+    setUpdateError('');
+    try {
+      setUpdate(await api.checkForUpdate());
+    } catch (err) {
+      setUpdateError(t('updateCheckFailed', { err: String(err) }));
+    } finally {
+      setUpdateAction(undefined);
+    }
+  }
+
+  async function installUpdate(version: string) {
+    setUpdateAction('installing');
+    setUpdateError('');
+    try {
+      await api.installUpdate(version);
+      setInstalledVersion(version);
+    } catch (err) {
+      setUpdateError(t('updateInstallFailed', { err: String(err) }));
+    } finally {
+      setUpdateAction(undefined);
+    }
+  }
+
+  async function openUpdateReleases() {
+    try {
+      await api.openUpdateReleases();
+    } catch (err) {
+      setUpdateError(String(err));
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -111,10 +153,56 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
     >
       <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between sticky top-0 bg-[var(--bg-surface)] z-10">
         <span className="font-semibold text-[12px] tracking-tight">{t('settingsTitle')}</span>
-        <span className="text-[10px] font-mono text-[var(--text-muted)]">{t('appTag')}</span>
+        {appVersion && <span className="text-[10px] font-mono text-[var(--text-muted)]">v{appVersion}</span>}
       </div>
 
       <div className="p-3.5 space-y-3.5">
+        <section aria-label={t('updateTitle')} className="space-y-1.5 border-b border-[var(--border-subtle)] pb-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-[var(--text-muted)]">{t('updateTitle')}</span>
+            <button
+              type="button"
+              disabled={!!updateAction || !!installedVersion}
+              onClick={checkForUpdate}
+              className="flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] px-2 py-1 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${updateAction === 'checking' ? 'animate-spin' : ''}`} />
+              {t(updateAction === 'checking' ? 'updateChecking' : 'updateCheck')}
+            </button>
+          </div>
+          <div aria-live="polite" className="space-y-1 text-[11px] text-[var(--text-secondary)]">
+            {installedVersion && <p>{t('updateInstalled', { version: installedVersion })}</p>}
+            {update && !installedVersion && (
+              <p>{t(update.available ? 'updateAvailable' : 'updateCurrent', { version: update.latestVersion })}</p>
+            )}
+            {updateError && <p className="break-words text-red-600 dark:text-red-400">{updateError}</p>}
+          </div>
+          {update?.available && !installedVersion && (
+            <>
+              {update.installPath && (
+                <p className="break-all text-[10px] text-[var(--text-muted)]">
+                  {t('updateTarget', { path: update.installPath })}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {update.installPath && (
+                  <button
+                    type="button"
+                    disabled={!!updateAction}
+                    onClick={() => installUpdate(update.latestVersion)}
+                    className="rounded-md bg-blue-600 px-2 py-1 text-white hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    {t(updateAction === 'installing' ? 'updateInstalling' : 'updateInstall')}
+                  </button>
+                )}
+                <button type="button" onClick={openUpdateReleases} className="text-blue-600 hover:underline dark:text-blue-400">
+                  {t('updateReleasePage')}
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+
         {/* Theme picker */}
         <div className="space-y-1.5">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">

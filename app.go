@@ -17,6 +17,7 @@ import (
 	"tuu-sftp/internal/core/store"
 	syncdiff "tuu-sftp/internal/core/sync"
 	"tuu-sftp/internal/core/transfer"
+	"tuu-sftp/internal/core/update"
 	"tuu-sftp/internal/core/vfs"
 )
 
@@ -29,12 +30,14 @@ type App struct {
 	queue       *transfer.Queue
 	s2sProvider *transfer.PoolS2SProvider
 	editMgr     *edit.Manager
+	updater     *update.Service
 	initErr     error
 }
 
 func NewApp() *App {
 	return &App{
 		localFS: vfs.NewLocalFS(),
+		updater: update.New(appVersion),
 	}
 }
 
@@ -134,6 +137,7 @@ type reconnectEvent struct {
 }
 
 type BootstrapInfo struct {
+	AppVersion    string               `json:"appVersion"`
 	HomeDir       string               `json:"homeDir"`
 	VaultMode     auth.BackendMode     `json:"vaultMode"`
 	VaultUnlocked bool                 `json:"vaultUnlocked"`
@@ -149,9 +153,10 @@ func (a *App) GetBootstrapInfo() BootstrapInfo {
 		home = "/"
 	}
 	info := BootstrapInfo{
-		HomeDir: home,
-		Sites:   []store.Site{},
-		Tasks:   []store.TransferTask{},
+		AppVersion: appVersion,
+		HomeDir:    home,
+		Sites:      []store.Site{},
+		Tasks:      []store.TransferTask{},
 	}
 	if a.initErr != nil {
 		info.InitError = a.initErr.Error()

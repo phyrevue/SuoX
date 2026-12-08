@@ -81,6 +81,7 @@ export const App: React.FC = () => {
   const { locale, setLocale, t } = useI18n();
 
   const [homeDir, setHomeDir] = useState('/');
+  const [appVersion, setAppVersion] = useState('');
   const [activeSide, setActiveSide] = useState<'left' | 'right'>('left');
   const [leftTabs, setLeftTabs] = useState<PaneTab[]>(() => [makeLocalTab('/')]);
   const [rightTabs, setRightTabs] = useState<PaneTab[]>(() => [makeLocalTab('/')]);
@@ -369,6 +370,7 @@ export const App: React.FC = () => {
         const info = await api.getBootstrapInfo();
         if (!mounted) return;
         const h = info.homeDir || '/';
+        setAppVersion(info.appVersion);
         setHomeDir(h);
         setSites(info.sites ?? []);
         transferStore.setTasks(info.tasks ?? []);
@@ -1022,6 +1024,7 @@ export const App: React.FC = () => {
 
       <SettingsPopover
         open={showSettings}
+        appVersion={appVersion}
         onClose={() => setShowSettings(false)}
         anchorRef={settingsBtnRef}
         theme={theme}

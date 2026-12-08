@@ -16,10 +16,14 @@ import type {
   SyncDirection,
   TransferItem,
   TransferTask,
+  UpdateInfo,
 } from '../types/models';
 
 interface WailsAppBindings {
   GetBootstrapInfo: () => Promise<BootstrapInfo>;
+  CheckForUpdate: () => Promise<UpdateInfo>;
+  InstallUpdate: (version: string) => Promise<void>;
+  OpenUpdateReleases: () => Promise<void>;
   UnlockVault: (masterPassword: string) => Promise<void>;
   ListSites: () => Promise<Site[]>;
   SaveSite: (site: Site, secret: string) => Promise<Site>;
@@ -80,6 +84,9 @@ function app(): WailsAppBindings {
 
 export const api = {
   getBootstrapInfo: () => app().GetBootstrapInfo(),
+  checkForUpdate: () => app().CheckForUpdate(),
+  installUpdate: (version: string) => app().InstallUpdate(version),
+  openUpdateReleases: () => app().OpenUpdateReleases(),
   unlockVault: (masterPassword: string) => app().UnlockVault(masterPassword),
   listSites: () => app().ListSites(),
   saveSite: (site: Site, secret: string) => app().SaveSite(site, secret),
