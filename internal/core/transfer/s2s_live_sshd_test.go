@@ -145,12 +145,11 @@ func startIsolatedSSHD(t *testing.T, dir string, bootstrapPubKey ssh.PublicKey) 
 	}
 	pidPath := filepath.Join(dir, "sshd.pid")
 	cfgPath := filepath.Join(dir, "sshd_config")
-	cfg := fmt.Sprintf(`Port %d
+	baseCfg := fmt.Sprintf(`Port %d
 ListenAddress 127.0.0.1
 HostKey %s
 PidFile %s
 AuthorizedKeysFile %s
-AgentSocketPath user:%s
 PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -158,9 +157,18 @@ UsePAM no
 StrictModes no
 AllowAgentForwarding yes
 Subsystem sftp %s
-`, port, hostKeyPath, pidPath, authKeysPath, agentDir, sftpServer)
-	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+`, port, hostKeyPath, pidPath, authKeysPath, sftpServer)
+	// OpenSSH 10.1+ puts forwarded agent sockets under ~/.ssh/agent unless
+	// AgentSocketPath is set; older OpenSSH (e.g. Ubuntu 24.04 9.6p1) rejects it.
+	cfgWithAgentPath := fmt.Sprintf("AgentSocketPath user:%s\n%s", agentDir, baseCfg)
+	if err := os.WriteFile(cfgPath, []byte(cfgWithAgentPath), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if out, err := exec.Command(sshdBin, "-t", "-f", cfgPath).CombinedOutput(); err != nil &&
+		strings.Contains(string(out), "Bad configuration option: AgentSocketPath") {
+		if err := os.WriteFile(cfgPath, []byte(baseCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	cmd := exec.Command(sshdBin, "-D", "-e", "-f", cfgPath)
