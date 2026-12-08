@@ -1,6 +1,7 @@
 # Build outputs
 /build/bin/
 /build/release/
+/.worktrees/
 /suox
 /tuu-sftp
 /frontend/dist/
