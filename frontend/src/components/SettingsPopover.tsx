@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/bridge';
 import type { ConflictPolicy, EditorCandidate, ServerToServerPolicy, ThemeName, UpdateInfo } from '../types/models';
-import { useI18n, type Locale } from '../i18n';
+import { LOCALE_OPTIONS, useI18n, type Locale } from '../i18n';
 
 export const DEFAULT_FONT_SIZE = 12;
 export const MIN_FONT_SIZE = 11;
@@ -426,12 +426,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             <span>{t('settingsLanguage')}</span>
           </div>
           <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
-            {(
-              [
-                ['zh', '简体中文'],
-                ['en', 'English'],
-              ] as const
-            ).map(([code, label]) => (
+            {LOCALE_OPTIONS.map(({ code, label }) => (
               <button
                 key={code}
                 type="button"

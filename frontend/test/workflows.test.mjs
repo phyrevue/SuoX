@@ -6,6 +6,13 @@ import { buildBreadcrumbs, collapseBreadcrumbs } from '../src/utils/breadcrumbs.
 import { DEFAULT_COLUMN_CONFIG, resizeColumnPair } from '../src/utils/columns.ts';
 import { classifyFileIcon } from '../src/utils/fileIcon.ts';
 import { hasFileExtension } from '../src/utils/format.ts';
+import {
+  LOCALE_OPTIONS,
+  detectLocale,
+  dictionaries,
+  isLocale,
+  localeToHtmlLang,
+} from '../src/i18n/dictionaries.ts';
 
 test('late directory success or error cannot displace newer navigation', async () => {
   const requests = createLatestRequests();
@@ -100,4 +107,45 @@ test('hasFileExtension detects extensionless files and dotfiles accurately', () 
   assert.equal(hasFileExtension('output_data'), false);
   assert.equal(hasFileExtension('.bashrc'), false);
   assert.equal(hasFileExtension('trailing.'), false);
+});
+
+test('i18n dictionaries cover all locales with matching keys and placeholders', () => {
+  const expectedLocales = ['zh', 'zh-TW', 'en', 'ja', 'fr', 'es'];
+  assert.deepEqual(
+    LOCALE_OPTIONS.map((opt) => opt.code),
+    expectedLocales,
+  );
+  const baseKeys = Object.keys(dictionaries.zh);
+  assert.ok(baseKeys.length > 200);
+  const extractPlaceholders = (text) => [...new Set(text.match(/\{[a-zA-Z0-9_]+\}/g) || [])].sort();
+
+  for (const locale of expectedLocales) {
+    assert.equal(isLocale(locale), true);
+    assert.ok(localeToHtmlLang(locale).length > 0);
+    const dict = dictionaries[locale];
+    assert.deepEqual(Object.keys(dict).sort(), [...baseKeys].sort(), `key mismatch in ${locale}`);
+    for (const key of baseKeys) {
+      assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0, `empty ${locale}.${key}`);
+      assert.deepEqual(
+        extractPlaceholders(dict[key]),
+        extractPlaceholders(dictionaries.zh[key]),
+        `placeholder mismatch in ${locale}.${key}`,
+      );
+    }
+  }
+});
+
+test('detectLocale maps browser languages to supported SuoX locales', () => {
+  assert.equal(detectLocale('zh-CN'), 'zh');
+  assert.equal(detectLocale('zh-Hans-CN'), 'zh');
+  assert.equal(detectLocale('zh-TW'), 'zh-TW');
+  assert.equal(detectLocale('zh-HK'), 'zh-TW');
+  assert.equal(detectLocale('zh-Hant'), 'zh-TW');
+  assert.equal(detectLocale('ja-JP'), 'ja');
+  assert.equal(detectLocale('fr-FR'), 'fr');
+  assert.equal(detectLocale('es-ES'), 'es');
+  assert.equal(detectLocale('es-MX'), 'es');
+  assert.equal(detectLocale('en-US'), 'en');
+  assert.equal(detectLocale('de-DE'), 'en');
+  assert.equal(isLocale('de'), false);
 });
