@@ -29,6 +29,7 @@ const (
 	VerifySampleSHA256 VerifyMode = "sample_sha256"
 	VerifyRemoteSHA256 VerifyMode = "remote_sha256"
 	VerifyRsync        VerifyMode = "rsync_checksum"
+	VerifyServerCopy   VerifyMode = "server_copy"
 )
 
 type RouteMode string

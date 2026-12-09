@@ -11,7 +11,7 @@
   },
   "info": {
     "productName": "双梭（SuoX）",
-    "productVersion": "0.1.8",
+    "productVersion": "0.1.9",
     "comments": "Dual-pane SFTP/SSH client with zero-local-relay S2S transfers and reliable resume"
   }
 }

@@ -156,3 +156,25 @@ func TestStaleKeepaliveCannotDisconnectNewerSession(t *testing.T) {
 		t.Fatal("newer session must remain registered")
 	}
 }
+
+func TestValidateRemoteRemovePath(t *testing.T) {
+	for _, bad := range []string{"", "/", "///", ".", "..", "relative/dir", "/a/.."} {
+		if got, err := validateRemoteRemovePath(bad); err == nil {
+			t.Fatalf("validateRemoteRemovePath(%q) unexpectedly succeeded with %q", bad, got)
+		}
+	}
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"/work/Si2_000/tmp", "/work/Si2_000/tmp"},
+		{"/work/Si2_000/tmp/", "/work/Si2_000/tmp"},
+		{"/work/dir with 'quotes' & spaces/-weird", "/work/dir with 'quotes' & spaces/-weird"},
+		{"/work/line1\nline2", "/work/line1\nline2"},
+	} {
+		got, err := validateRemoteRemovePath(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("validateRemoteRemovePath(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+}

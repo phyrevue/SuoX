@@ -450,8 +450,8 @@ func TestS2SDirectStagingZeroLocalTrafficAndUnifiedCommit(t *testing.T) {
 	if fsA.localReadCalls.Load() != 0 || fsB.localReadCalls.Load() != 0 {
 		t.Fatalf("S2S transfer or verification used a local file-data API: A=%d B=%d", fsA.localReadCalls.Load(), fsB.localReadCalls.Load())
 	}
-	if fsA.remoteHashCalls.Load() < 3 || fsB.remoteHashCalls.Load() < 3 {
-		t.Fatal("source, stage, published target, and quarantined source must be verified remotely")
+	if fsA.remoteHashCalls.Load() < 3 || fsB.remoteHashCalls.Load() != 2 {
+		t.Fatalf("source, stage, published target, and quarantined source must be verified remotely without redundant stage re-hash (got A=%d B=%d)", fsA.remoteHashCalls.Load(), fsB.remoteHashCalls.Load())
 	}
 	if item := reloadItem(t, db, task.ID); item.VerifyMode != store.VerifyRemoteSHA256 {
 		t.Fatalf("commit recovery lost remote-only verification: %s", item.VerifyMode)

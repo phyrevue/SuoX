@@ -682,6 +682,141 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 	hasRetained := false
 	hasChanged := false
 
+	// Fast parallel path for same-server directory copies: create all directories
+	// sequentially first, then execute regular files across bounded concurrent workers.
+	if task.IsDir && task.Kind == store.TaskCopy && task.RouteMode == store.RouteSameHostCopy && !task.SnapshotDownload {
+		var dirItems []store.TransferItem
+		var fileItems []store.TransferItem
+		for _, it := range items {
+			if it.State == store.StateDone {
+				if !it.Skipped {
+					doneBytes += it.SourceSize
+				}
+				continue
+			}
+			if it.IsDir {
+				dirItems = append(dirItems, it)
+			} else {
+				fileItems = append(fileItems, it)
+			}
+		}
+		for _, dirIt := range dirItems {
+			if ctx.Err() != nil {
+				if q.getStopReason(taskID) == store.StateCanceled {
+					_ = q.markTaskCanceled(task)
+				} else {
+					task.State = store.StatePaused
+					task.TransferredBytes = doneBytes
+					_ = q.db.UpdateTask(task)
+					q.emitTaskState(task)
+				}
+				return
+			}
+			if _, execErr := q.engine.ExecuteItemWithS2S(ctx, task, dirIt, nil); execErr != nil {
+				if errors.Is(execErr, context.Canceled) {
+					if q.getStopReason(taskID) == store.StateCanceled {
+						_ = q.markTaskCanceled(task)
+					} else {
+						task.State = store.StatePaused
+						task.TransferredBytes = doneBytes
+						_ = q.db.UpdateTask(task)
+						q.emitTaskState(task)
+					}
+					return
+				}
+				task.State = store.StateFailed
+				task.ErrorMsg = execErr.Error()
+				task.TransferredBytes = doneBytes
+				_ = q.db.UpdateTask(task)
+				q.emitTaskState(task)
+				return
+			}
+		}
+
+		if len(fileItems) > 0 {
+			const sameServerCopyWorkers = 4
+			workers := min(sameServerCopyWorkers, len(fileItems))
+			runCtx, cancelRun := context.WithCancel(ctx)
+			defer cancelRun()
+
+			jobs := make(chan store.TransferItem, len(fileItems))
+			for _, f := range fileItems {
+				jobs <- f
+			}
+			close(jobs)
+
+			var resMu sync.Mutex
+			var firstErr error
+			var fallbackToSFTP bool
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for it := range jobs {
+						if runCtx.Err() != nil {
+							return
+						}
+						resMu.Lock()
+						if fallbackToSFTP && it.RouteMode == store.RouteSameHostCopy && !isCommitPhase(it.State) {
+							it.RouteMode = store.RouteSFTP
+						}
+						taskSnapshot := task
+						resMu.Unlock()
+
+						updated, execErr := q.engine.ExecuteItemWithS2S(runCtx, taskSnapshot, it, nil)
+						resMu.Lock()
+						if updated.RouteMode == store.RouteSFTP && task.RouteMode == store.RouteSameHostCopy {
+							fallbackToSFTP = true
+							task.RouteMode = store.RouteSFTP
+						}
+						if execErr != nil {
+							if firstErr == nil {
+								firstErr = execErr
+								cancelRun()
+							}
+							if errors.Is(execErr, context.Canceled) && !isCommitPhase(updated.State) && q.getStopReason(taskID) != store.StateCanceled {
+								updated.State = store.StatePaused
+								_ = q.db.UpsertItem(updated)
+							}
+							resMu.Unlock()
+							return
+						}
+						if !updated.Skipped {
+							doneBytes += updated.SourceSize
+						}
+						task.TransferredBytes = doneBytes
+						_ = q.db.UpdateTask(task)
+						resMu.Unlock()
+					}
+				}()
+			}
+			wg.Wait()
+
+			if firstErr != nil {
+				if errors.Is(firstErr, context.Canceled) {
+					if q.getStopReason(taskID) == store.StateCanceled {
+						_ = q.markTaskCanceled(task)
+					} else {
+						task.State = store.StatePaused
+						task.TransferredBytes = doneBytes
+						_ = q.db.UpdateTask(task)
+						q.emitTaskState(task)
+					}
+					return
+				}
+				task.State = store.StateFailed
+				task.ErrorMsg = firstErr.Error()
+				task.TransferredBytes = doneBytes
+				_ = q.db.UpdateTask(task)
+				q.emitTaskState(task)
+				return
+			}
+		}
+
+		items = nil
+	}
+
 	for _, it := range items {
 		if ctx.Err() != nil {
 			if q.getStopReason(taskID) == store.StateCanceled {

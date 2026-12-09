@@ -17,11 +17,12 @@ import (
 )
 
 const (
-	defaultChunkSize     int64 = 256 * 1024
-	defaultWriteWorkers        = 4
-	watermarkPersistStep int64 = 2 * 1024 * 1024
-	fullSnapshotPrefix         = "sha256:"
-	rsyncSourceSnapshot        = "rsync-metadata"
+	defaultChunkSize         int64 = 256 * 1024
+	defaultWriteWorkers            = 4
+	watermarkPersistStep     int64 = 2 * 1024 * 1024
+	fullSnapshotPrefix             = "sha256:"
+	rsyncSourceSnapshot            = "rsync-metadata"
+	serverCopySourceSnapshot       = "server-copy-metadata"
 )
 
 var (
@@ -169,7 +170,7 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 		}
 		return e.completeMoveSourceCleanup(ctx, srcEp, dstEp, item)
 	case store.StateCommitting:
-		return e.recoverOrCommit(ctx, task, srcEp, dstEp, item)
+		return e.recoverOrCommit(ctx, task, srcEp, dstEp, item, false)
 	}
 	if task.SnapshotDownload {
 		return e.downloadSnapshot(ctx, task, srcEp, dstEp, item)
@@ -264,12 +265,14 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 		}
 	}
 	rsyncCopy := useS2S && task.Kind == store.TaskCopy && os.FileMode(srcEntry.Mode).IsRegular()
-	if err := e.captureSourceSnapshot(ctx, srcFS, &item, srcEntry, useS2S, rsyncCopy); err != nil {
+	sameHostCopy := !useS2S && task.Kind == store.TaskCopy && item.RouteMode == store.RouteSameHostCopy && os.FileMode(srcEntry.Mode).IsRegular() && !dstEp.Site.SftpCopyFullHash
+	if err := e.captureSourceSnapshot(ctx, srcFS, &item, srcEntry, useS2S, rsyncCopy, sameHostCopy); err != nil {
 		return e.failItem(item, err)
 	}
 
 	// Transfer phase: S2S rsync into exclusive staging path (with automatic single-file fallback to Relay)
-	// OR concurrent chunked writes with contiguous committed_offset watermark.
+	// OR server-side copy OR concurrent chunked writes with contiguous committed_offset watermark.
+	var streamDigest string
 	if item.State != store.StateVerifying {
 		item.State = store.StateTransferring
 		item.ErrorMsg = ""
@@ -312,7 +315,7 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 					if err != nil {
 						return e.failItem(item, fmt.Errorf("stat source before relay: %w", err))
 					}
-					if err := e.captureSourceSnapshot(ctx, srcFS, &item, srcEntry, false, false); err != nil {
+					if err := e.captureSourceSnapshot(ctx, srcFS, &item, srcEntry, false, false, false); err != nil {
 						return e.failItem(item, err)
 					}
 					rsyncCopy = false
@@ -328,7 +331,7 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 					Message:          item.ErrorMsg,
 				})
 				useS2S = false
-				item, err = e.transferChunks(ctx, task, srcFS, dstFS, item, os.FileMode(srcEntry.Mode).Perm())
+				item, streamDigest, err = e.transferChunks(ctx, task, srcFS, dstFS, item, os.FileMode(srcEntry.Mode).Perm())
 				if err != nil {
 					if errors.Is(err, context.Canceled) {
 						return item, err
@@ -345,9 +348,9 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 		} else {
 			mode := os.FileMode(srcEntry.Mode)
 			if task.Kind == store.TaskCopy && (item.RouteMode == store.RouteSameHostCopy || serverCopyStageDir(dstFS, item) != "") {
-				item, err = e.transferSameServerCopy(ctx, task, srcFS, dstFS, item, relayStageFile, mode)
+				item, streamDigest, err = e.transferSameServerCopy(ctx, task, srcFS, dstFS, item, relayStageFile, mode)
 			} else {
-				item, err = e.transferChunks(ctx, task, srcFS, dstFS, item, mode.Perm())
+				item, streamDigest, err = e.transferChunks(ctx, task, srcFS, dstFS, item, mode.Perm())
 			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
@@ -375,7 +378,10 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 		Message:          "verifying integrity before commit",
 	})
 	if rsyncCopy {
-		return e.commitRsyncCopy(ctx, task, srcEp, dstEp, item, s2sStageDir)
+		return e.commitMetadataCopy(ctx, task, srcEp, dstEp, item, store.VerifyRsync, s2sStageDir)
+	}
+	if sameHostCopy && item.RouteMode == store.RouteSameHostCopy {
+		return e.commitMetadataCopy(ctx, task, srcEp, dstEp, item, store.VerifyServerCopy, serverCopyStageDir(dstFS, item))
 	}
 
 	verifyMode := e.chooseVerifyMode(task, dstEp)
@@ -384,12 +390,30 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 	} else if strings.HasPrefix(item.SourceSampleHash, fullSnapshotPrefix) {
 		verifyMode = store.VerifyFullSHA256
 	}
-	expectedDigest, err := e.computeDigest(ctx, srcFS, item.SrcPath, item.SourceSize, verifyMode)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return item, err
+
+	var expectedDigest string
+	if streamDigest != "" && verifyMode == store.VerifyFullSHA256 && task.Kind == store.TaskCopy {
+		// Fresh transfer from offset 0 already hashed every byte read from source.
+		// Confirm source metadata did not change during the transfer to avoid a second full source read.
+		curSrc, serr := srcFS.Stat(ctx, item.SrcPath)
+		if serr != nil {
+			if errors.Is(serr, context.Canceled) {
+				return item, serr
+			}
+			return e.failItem(item, fmt.Errorf("stat source after transfer: %w", serr))
 		}
-		return e.failItem(item, fmt.Errorf("compute source digest: %w", err))
+		if curSrc.Size != item.SourceSize || curSrc.ModTimeUnix != item.SourceMtime {
+			return e.failItem(item, ErrSourceModified)
+		}
+		expectedDigest = streamDigest
+	} else {
+		expectedDigest, err = e.computeDigest(ctx, srcFS, item.SrcPath, item.SourceSize, verifyMode)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return item, err
+			}
+			return e.failItem(item, fmt.Errorf("compute source digest: %w", err))
+		}
 	}
 	if original, ok := strings.CutPrefix(item.SourceSampleHash, fullSnapshotPrefix); ok && expectedDigest != original {
 		return e.failItem(item, ErrSourceModified)
@@ -418,20 +442,24 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 	stageDir := ""
 	if useS2S {
 		stageDir = s2sStageDir
+	} else if dir := serverCopyStageDir(dstFS, item); dir != "" {
+		stageDir = dir
 	}
 	return e.commitVerified(ctx, task, srcEp, dstEp, item, verifyMode, expectedDigest, stageDir)
 }
 
-func (e *Engine) captureSourceSnapshot(ctx context.Context, fs vfs.FileSystem, item *store.TransferItem, entry vfs.Entry, useS2S, rsyncCopy bool) error {
+func (e *Engine) captureSourceSnapshot(ctx context.Context, fs vfs.FileSystem, item *store.TransferItem, entry vfs.Entry, useS2S, rsyncCopy, sameHostCopy bool) error {
 	previous := item.SourceSampleHash
 	if previous != "" && (entry.Size != item.SourceSize || entry.ModTimeUnix != item.SourceMtime ||
-		(previous == rsyncSourceSnapshot && !os.FileMode(entry.Mode).IsRegular())) {
+		((previous == rsyncSourceSnapshot || previous == serverCopySourceSnapshot) && !os.FileMode(entry.Mode).IsRegular())) {
 		return ErrSourceModified
 	}
 	snapshot := rsyncSourceSnapshot
-	if !rsyncCopy {
+	if sameHostCopy {
+		snapshot = serverCopySourceSnapshot
+	} else if !rsyncCopy {
 		mode := store.VerifySampleSHA256
-		if useS2S {
+		if useS2S || item.RouteMode == store.RouteSameHostCopy {
 			mode = store.VerifyRemoteSHA256
 		} else if strings.HasPrefix(previous, fullSnapshotPrefix) {
 			mode = store.VerifyFullSHA256
@@ -444,7 +472,7 @@ func (e *Engine) captureSourceSnapshot(ctx context.Context, fs vfs.FileSystem, i
 		if mode != store.VerifySampleSHA256 {
 			snapshot = fullSnapshotPrefix + digest
 		}
-		if previous != "" && previous != rsyncSourceSnapshot && previous != snapshot {
+		if previous != "" && previous != rsyncSourceSnapshot && previous != serverCopySourceSnapshot && previous != snapshot {
 			return ErrSourceModified
 		}
 	}
@@ -454,31 +482,33 @@ func (e *Engine) captureSourceSnapshot(ctx context.Context, fs vfs.FileSystem, i
 	return nil
 }
 
-func (e *Engine) commitRsyncCopy(ctx context.Context, task store.TransferTask, srcEp, dstEp EndpointInfo, item store.TransferItem, stageDir string) (store.TransferItem, error) {
-	// Rsync verifies the reconstructed file. A second stat detects changes to
-	// the source's metadata while rsync was reading it.
+func (e *Engine) commitMetadataCopy(ctx context.Context, task store.TransferTask, srcEp, dstEp EndpointInfo, item store.TransferItem, mode store.VerifyMode, stageDir string) (store.TransferItem, error) {
+	// Verify source metadata did not change while rsync / server-side cp was reading it.
 	source, err := srcEp.FS.Stat(ctx, item.SrcPath)
 	if err != nil {
-		return e.failItem(item, fmt.Errorf("stat source after rsync: %w", err))
+		return e.failItem(item, fmt.Errorf("stat source after copy: %w", err))
 	}
 	if source.Size != item.SourceSize || source.ModTimeUnix != item.SourceMtime || !os.FileMode(source.Mode).IsRegular() {
 		return e.failItem(item, ErrSourceModified)
 	}
 	stage, err := dstEp.FS.Stat(ctx, item.StagePath)
 	if err != nil {
-		return e.failItem(item, fmt.Errorf("stat rsync stage: %w", err))
+		return e.failItem(item, fmt.Errorf("stat copy stage: %w", err))
 	}
 	if stage.Size != item.SourceSize || item.CommittedOffset != item.SourceSize || !os.FileMode(stage.Mode).IsRegular() {
-		return e.failItem(item, fmt.Errorf("%w: rsync stage metadata does not match the source", ErrVerifyMismatch))
+		return e.failItem(item, fmt.Errorf("%w: copy stage metadata does not match the source", ErrVerifyMismatch))
 	}
-	// Record the verified staging file's identity for crash recovery, without
-	// reopening it for a second content checksum.
-	id := rsyncFileID(ctx, dstEp.FS, item.StagePath)
-	if err := ctx.Err(); err != nil {
-		return item, err
+	// For server-side copy, avoid an extra SSH Exec FileID round-trip on the normal commit path
+	// (we still record metadata for stage integrity; rsync retains FileID for crash recovery).
+	id := ""
+	if mode == store.VerifyRsync {
+		id = rsyncFileID(ctx, dstEp.FS, item.StagePath)
+		if err := ctx.Err(); err != nil {
+			return item, err
+		}
 	}
 	evidence := rsyncFileMetadata(stage) + "|" + id
-	return e.commitVerified(ctx, task, srcEp, dstEp, item, store.VerifyRsync, evidence, stageDir)
+	return e.commitVerified(ctx, task, srcEp, dstEp, item, mode, evidence, stageDir)
 }
 
 func rsyncFileMetadata(entry vfs.Entry) string {
@@ -497,13 +527,13 @@ func rsyncFileID(ctx context.Context, fs vfs.FileSystem, path string) string {
 }
 
 func (e *Engine) matchesCommitEvidence(ctx context.Context, fs vfs.FileSystem, filePath string, entry vfs.Entry, item store.TransferItem, published bool) (bool, error) {
-	if item.VerifyMode != store.VerifyRsync {
+	if item.VerifyMode != store.VerifyRsync && item.VerifyMode != store.VerifyServerCopy {
 		actual, err := e.computeDigest(ctx, fs, filePath, entry.Size, item.VerifyMode)
 		return actual == item.ExpectedDigest, err
 	}
 	metadata, id, ok := strings.Cut(item.ExpectedDigest, "|")
-	if !ok || (published && id == "") {
-		return false, errors.New("rsync commit recovery requires the verified staging file identity")
+	if !ok || (item.VerifyMode == store.VerifyRsync && published && id == "") {
+		return false, errors.New("copy commit recovery requires the verified staging file identity")
 	}
 	if !os.FileMode(entry.Mode).IsRegular() || rsyncFileMetadata(entry) != metadata {
 		return false, nil
@@ -524,8 +554,8 @@ func (e *Engine) commitVerified(ctx context.Context, task store.TransferTask, sr
 		return item, err
 	}
 
-	res, cerr := e.recoverOrCommit(ctx, task, srcEp, dstEp, item)
-	// Clean empty S2S staging directory best-effort after commit/skip.
+	res, cerr := e.recoverOrCommit(ctx, task, srcEp, dstEp, item, true)
+	// Clean empty staging directory best-effort after commit/skip.
 	if stageDir != "" && (res.State.IsTerminal() || res.State == store.StateTargetCommitted) {
 		_ = dstEp.FS.Remove(ctx, stageDir, false)
 	}
@@ -622,7 +652,7 @@ func (e *Engine) transferChunks(
 	srcFS, dstFS vfs.FileSystem,
 	item store.TransferItem,
 	perm os.FileMode,
-) (store.TransferItem, error) {
+) (store.TransferItem, string, error) {
 	// Reconcile persisted committed_offset against actual remote stage file size (including startOffset == 0).
 	startOffset := item.CommittedOffset
 	if st, err := dstFS.Stat(ctx, item.StagePath); err == nil {
@@ -635,7 +665,7 @@ func (e *Engine) transferChunks(
 		} else if st.Size > startOffset {
 			// Truncate out-of-order tail written past the contiguous watermark before resuming.
 			if err := dstFS.Truncate(ctx, item.StagePath, startOffset); err != nil {
-				return item, fmt.Errorf("truncate stage to committed offset %d: %w", startOffset, err)
+				return item, "", fmt.Errorf("truncate stage to committed offset %d: %w", startOffset, err)
 			}
 		}
 	} else if startOffset > 0 {
@@ -647,26 +677,30 @@ func (e *Engine) transferChunks(
 
 	wFile, err := dstFS.OpenWriteAt(ctx, item.StagePath, perm)
 	if err != nil {
-		return item, fmt.Errorf("open stage for write: %w", err)
+		return item, "", fmt.Errorf("open stage for write: %w", err)
 	}
 
 	if item.SourceSize == 0 {
 		_ = wFile.Sync()
 		_ = wFile.Close()
 		item.CommittedOffset = 0
-		return item, e.db.UpsertItem(item)
+		emptySum := sha256.Sum256(nil)
+		return item, hex.EncodeToString(emptySum[:]), e.db.UpsertItem(item)
 	}
 
 	if startOffset >= item.SourceSize {
 		_ = wFile.Close()
-		return item, nil
+		return item, "", nil
 	}
 
 	rFile, err := srcFS.OpenRead(ctx, item.SrcPath, startOffset)
 	if err != nil {
 		_ = wFile.Close()
-		return item, fmt.Errorf("open source for read at %d: %w", startOffset, err)
+		return item, "", fmt.Errorf("open source for read at %d: %w", startOffset, err)
 	}
+
+	var streamHash = sha256.New()
+	trackStreamHash := startOffset == 0
 
 	chunkSize := e.ChunkSize
 	if chunkSize <= 0 {
@@ -775,6 +809,9 @@ func (e *Engine) transferChunks(
 			break
 		}
 		if n > 0 {
+			if trackStreamHash {
+				_, _ = streamHash.Write(buf[:n])
+			}
 			select {
 			case jobs <- writeJob{offset: curOff, data: buf[:n]}:
 				curOff += int64(n)
@@ -798,23 +835,27 @@ func (e *Engine) transferChunks(
 	item.CommittedOffset = finalCommitted
 
 	if firstErr != nil {
-		return item, firstErr
+		return item, "", firstErr
 	}
 	if ctx.Err() != nil {
-		return item, ctx.Err()
+		return item, "", ctx.Err()
 	}
 	if syncErr != nil {
-		return item, syncErr
+		return item, "", syncErr
 	}
 	if closeErr != nil {
-		return item, closeErr
+		return item, "", closeErr
 	}
-	return item, nil
+	digest := ""
+	if trackStreamHash && curOff == item.SourceSize && finalCommitted == item.SourceSize {
+		digest = hex.EncodeToString(streamHash.Sum(nil))
+	}
+	return item, digest, nil
 }
 
 // recoverOrCommit handles both normal commit and Crash Window A recovery (state == committing).
 // Always follows: persist target_committed/done FIRST, then clean up backup file.
-func (e *Engine) recoverOrCommit(ctx context.Context, task store.TransferTask, srcEp, dstEp EndpointInfo, item store.TransferItem) (store.TransferItem, error) {
+func (e *Engine) recoverOrCommit(ctx context.Context, task store.TransferTask, srcEp, dstEp EndpointInfo, item store.TransferItem, justVerified bool) (store.TransferItem, error) {
 	dstFS := dstEp.FS
 
 	stEntry, stageErr := dstFS.Stat(ctx, item.StagePath)
@@ -856,18 +897,21 @@ func (e *Engine) recoverOrCommit(ctx context.Context, task store.TransferTask, s
 		return e.failItem(item, errors.New("stage and destination both missing during commit recovery"))
 	}
 
-	// Scene A1: stage file exists. Re-verify stage before publishing to guard against crash/external tampering.
+	// Scene A1: stage file exists. During crash recovery (!justVerified), re-verify stage
+	// before publishing to guard against external tampering across restarts.
 	if stEntry.Size != item.SourceSize {
 		return e.failItem(item, fmt.Errorf("%w: stage size changed before publish", ErrVerifyMismatch))
 	}
-	matches, err := e.matchesCommitEvidence(ctx, dstFS, item.StagePath, stEntry, item, false)
-	if err != nil {
-		return e.failItem(item, fmt.Errorf("re-verify stage before publish: %w", err))
-	}
-	if !matches {
-		// If backup was already moved out of official path, restore it before failing.
-		e.restoreBackupIfTargetMissing(ctx, dstFS, item)
-		return e.failItem(item, fmt.Errorf("%w: stage changed after verification", ErrVerifyMismatch))
+	if !justVerified {
+		matches, err := e.matchesCommitEvidence(ctx, dstFS, item.StagePath, stEntry, item, false)
+		if err != nil {
+			return e.failItem(item, fmt.Errorf("re-verify stage before publish: %w", err))
+		}
+		if !matches {
+			// If backup was already moved out of official path, restore it before failing.
+			e.restoreBackupIfTargetMissing(ctx, dstFS, item)
+			return e.failItem(item, fmt.Errorf("%w: stage changed after verification", ErrVerifyMismatch))
+		}
 	}
 
 	if e.Faults != nil && e.Faults.OnBeforePublish != nil {

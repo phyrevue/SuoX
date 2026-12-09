@@ -30,6 +30,8 @@ function verifyMeta(mode: string): { label: I18nKey; tip: I18nKey } | null {
       return { label: 'verifySample', tip: 'verifySampleTip' };
     case 'rsync_checksum':
       return { label: 'verifyRsync', tip: 'verifyRsyncTip' };
+    case 'server_copy':
+      return { label: 'verifyServerCopy', tip: 'verifyServerCopyTip' };
     default:
       return null;
   }

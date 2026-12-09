@@ -9,6 +9,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -23,6 +24,9 @@ type RemoteFileIDFunc func(ctx context.Context, remotePath string) (string, erro
 // RemoteCopyFunc copies a file to a staging path on the same server over SSH Exec.
 type RemoteCopyFunc func(ctx context.Context, source, stage string) error
 
+// RemoteRemoveFunc recursively deletes a directory on the remote server over SSH Exec.
+type RemoteRemoveFunc func(ctx context.Context, remotePath string) error
+
 type SftpFS struct {
 	id           string
 	namespace    string
@@ -30,6 +34,7 @@ type SftpFS struct {
 	remoteHash   RemoteHashFunc
 	remoteFileID RemoteFileIDFunc
 	remoteCopy   RemoteCopyFunc
+	remoteRemove RemoteRemoveFunc
 }
 
 func NewSftpFS(siteID string, client *sftp.Client, remoteHash RemoteHashFunc) *SftpFS {
@@ -45,6 +50,8 @@ func (s *SftpFS) SetRemoteFileIDFunc(fn RemoteFileIDFunc) {
 }
 
 func (s *SftpFS) SetRemoteCopyFunc(fn RemoteCopyFunc) { s.remoteCopy = fn }
+
+func (s *SftpFS) SetRemoteRemoveFunc(fn RemoteRemoveFunc) { s.remoteRemove = fn }
 
 func (s *SftpFS) SupportsRemoteCopy() bool { return s.remoteCopy != nil }
 
@@ -231,7 +238,14 @@ func (s *SftpFS) SameFile(ctx context.Context, pathA, pathB string) (bool, error
 		return true, nil
 	}
 	// When SSH Exec is available, also check real remote (dev:ino) to catch hard-linked aliases.
+	// Skip spawning remote stat commands if either path does not exist yet (e.g. brand-new copy target).
 	if s.remoteFileID != nil {
+		if _, err := s.client.Lstat(cleanA); err != nil {
+			return false, nil
+		}
+		if _, err := s.client.Lstat(cleanB); err != nil {
+			return false, nil
+		}
 		idA, eA := s.remoteFileID(ctx, cleanA)
 		idB, eB := s.remoteFileID(ctx, cleanB)
 		if eA == nil && eB == nil && idA != "" && idA == idB {
@@ -263,31 +277,116 @@ func (s *SftpFS) Remove(ctx context.Context, p string, recursive bool) error {
 		}
 		return mapSftpErr(err)
 	}
-	return mapSftpErr(s.removeRecursive(ctx, p))
+	info, err := s.client.Lstat(p)
+	if err != nil {
+		return mapSftpErr(err)
+	}
+	// Do not follow symlinks when deleting recursively; remove files and symlinks in 1 SFTP call.
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return mapSftpErr(s.client.Remove(p))
+	}
+	// Fast path: delete directories directly on the server via SSH Exec (`rm -rf -- <path>`)
+	// to avoid thousands of sequential SFTP round-trips on large directory trees.
+	if s.remoteRemove != nil {
+		_ = s.remoteRemove(ctx, p)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Verify via SFTP Lstat that the target is actually gone (handles chroot mismatches
+		// and ensures real permission errors fall through to mapped SFTP errors).
+		if _, lerr := s.client.Lstat(p); errors.Is(lerr, os.ErrNotExist) {
+			return nil
+		}
+	}
+	return mapSftpErr(s.removeRecursiveDir(ctx, p))
 }
 
-func (s *SftpFS) removeRecursive(ctx context.Context, p string) error {
+const sftpRemoveWorkers = 8
+
+func (s *SftpFS) removeRecursiveDir(ctx context.Context, p string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	info, err := s.client.Lstat(p)
-	if err != nil {
-		return err
-	}
-	// Do not follow symlinks when deleting recursively.
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return s.client.Remove(p)
-	}
 	entries, err := s.client.ReadDir(p)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
+	var files []string
+	var dirs []string
 	for _, e := range entries {
-		if err := s.removeRecursive(ctx, path.Join(p, e.Name())); err != nil {
+		child := path.Join(p, e.Name())
+		// ReadDir already provides entry mode; avoid an extra Lstat RTT per child.
+		// Never follow symlinks when deleting recursively.
+		if e.Mode()&os.ModeSymlink == 0 && e.IsDir() {
+			dirs = append(dirs, child)
+		} else {
+			files = append(files, child)
+		}
+	}
+	if len(files) > 0 {
+		if err := s.removeFilesConcurrent(ctx, files); err != nil {
 			return err
 		}
 	}
-	return s.client.RemoveDirectory(p)
+	for _, d := range dirs {
+		if err := s.removeRecursiveDir(ctx, d); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.client.RemoveDirectory(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (s *SftpFS) removeFilesConcurrent(ctx context.Context, files []string) error {
+	workers := sftpRemoveWorkers
+	if len(files) < workers {
+		workers = len(files)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan string, len(files))
+	for _, f := range files {
+		jobs <- f
+	}
+	close(jobs)
+
+	var errMu sync.Mutex
+	var firstErr error
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for f := range jobs {
+				if runCtx.Err() != nil {
+					return
+				}
+				if err := s.client.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					errMu.Unlock()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
 }
 
 func (s *SftpFS) Rename(ctx context.Context, oldPath, newPath string) error {

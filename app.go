@@ -508,7 +508,11 @@ func (a *App) RemovePath(endpointID, targetPath string, recursive bool) error {
 	if err != nil {
 		return err
 	}
-	return ep.FS.Remove(a.ctx, targetPath, recursive)
+	err = ep.FS.Remove(a.ctx, targetPath, recursive)
+	if errors.Is(err, vfs.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 func (a *App) EnqueueTransfer(req transfer.EnqueueRequest) (store.TransferTask, error) {

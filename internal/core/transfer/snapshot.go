@@ -14,6 +14,8 @@ import (
 	"tuu-sftp/internal/core/vfs"
 )
 
+const snapshotChunkSize int64 = 1024 * 1024
+
 var ErrSnapshotChanged = errors.New("snapshot: captured bytes changed while reading; retry to take a new snapshot")
 
 type snapshotSource interface {
@@ -39,6 +41,7 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 	}
 	defer reader.Close()
 	length := info.Size()
+	beforeMtime := info.ModTime().Unix()
 	total := task.TotalBytes + length - item.SourceSize
 	if !task.IsDir {
 		total = length
@@ -94,10 +97,24 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 		progress.State = store.StateVerifying
 		progress.TransferredBytes = task.TransferredBytes + length
 		e.emit(progress)
-		var actual string
-		actual, err = hashSnapshotPrefix(ctx, reader, length, io.Discard, nil)
-		if err == nil && actual != digest {
-			err = ErrSnapshotChanged
+		// Fast path: if the remote file did not change size or mtime while downloading
+		// and the server supports remote SHA-256, verify on the server with 0 extra
+		// network payload instead of downloading the entire file a second time.
+		remoteVerified := false
+		if length > 0 && src.FS.SupportsRemoteFullHash() {
+			if afterStat, serr := src.FS.Stat(ctx, item.SrcPath); serr == nil &&
+				afterStat.Size == length && afterStat.ModTimeUnix == beforeMtime {
+				if remoteDigest, herr := src.FS.RemoteFullHash(ctx, item.SrcPath); herr == nil && remoteDigest == digest {
+					remoteVerified = true
+				}
+			}
+		}
+		if !remoteVerified {
+			var actual string
+			actual, err = hashSnapshotPrefix(ctx, reader, length, io.Discard, nil)
+			if err == nil && actual != digest {
+				err = ErrSnapshotChanged
+			}
 		}
 	}
 	if err != nil {
@@ -124,7 +141,7 @@ func hashSnapshotPrefix(ctx context.Context, source io.ReaderAt, length int64, d
 	reader := io.NewSectionReader(source, 0, length)
 	hash := sha256.New()
 	writer := io.MultiWriter(dest, hash)
-	buf := make([]byte, min(defaultChunkSize, length))
+	buf := make([]byte, min(snapshotChunkSize, length))
 	for offset := int64(0); offset < length; {
 		if err := ctx.Err(); err != nil {
 			return "", err

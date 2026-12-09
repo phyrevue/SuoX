@@ -190,10 +190,12 @@ export const zh = {
   verifyRemote: '远端全量 SHA-256',
   verifySample: '抽样 SHA-256',
   verifyRsync: 'rsync 传输校验',
+  verifyServerCopy: '服务端复制校验',
   verifyFullTip: '顺序读取整个文件计算 SHA-256，覆盖全部字节。',
   verifyRemoteTip: '由远端 shell 命令计算全量 SHA-256，无需读回全部数据。',
   verifySampleTip: '仅对首/中/尾抽样块计算 SHA-256，未抽样区域的差异不会被发现；需要逐字节保证时请启用全量校验或改用移动任务。',
   verifyRsyncTip: '由 rsync 在传输时校验接收端重建的文件。提交前还会核对文件大小和元数据。',
+  verifyServerCopyTip: '在远端服务器内部完成文件复制，提交前核对源文件未变且目标大小一致。',
   sftpDurabilityNote: 'SFTP 协议没有 fsync：客户端 Sync 为空操作，数据由服务端在关闭文件时落盘。',
 
   // Routes
@@ -328,6 +330,8 @@ export const zh = {
   toastCreateFileFailed: '新建文件失败: {err}',
   toastRenameFailed: '重命名失败: {err}',
   toastInvalidName: '名称无效：不能为空、. 或 ..，也不能包含 / 或 \\',
+  toastDeleting: '正在删除 {name}...',
+  toastDeletingMulti: '正在删除 {count} 个项目...',
   toastDeleteFailed: '删除 {name} 失败: {err}',
   toastEditOpenedLocal: '已用本地编辑器打开 {name}',
   toastEditOpenedRemote: '已下载 {name} 并在本地编辑器打开，保存后自动安全回传',

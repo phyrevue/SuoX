@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -327,6 +328,9 @@ func (p *Pool) dialAndRegisterLocked(ctx context.Context, site store.Site, secre
 	if execOK {
 		sftpFS.SetRemoteFileIDFunc(func(rctx context.Context, remotePath string) (string, error) {
 			return runRemoteFileID(rctx, client, remotePath)
+		})
+		sftpFS.SetRemoteRemoveFunc(func(rctx context.Context, remotePath string) error {
+			return runRemoteRemove(rctx, client, remotePath)
 		})
 	}
 	if hashFn != nil {
@@ -672,7 +676,33 @@ func runRemoteCopy(ctx context.Context, client *ssh.Client, source, stage string
 		}
 		paths.WriteByte('\n')
 	}
-	const cmd = `/bin/sh -c 'IFS= read -r src && IFS= read -r dst || exit 1; src=$(printf "%b." "$src"); dst=$(printf "%b." "$dst"); src=${src%.}; dst=${dst%.}; exec cp -p -- "$src" "$dst"'`
+	// Prefer CoW reflinks when supported by the remote filesystem, falling back
+	// transparently to POSIX cp -p on older cp implementations or non-CoW mounts.
+	const cmd = `/bin/sh -c 'IFS= read -r src && IFS= read -r dst || exit 1; src=$(printf "%b." "$src"); dst=$(printf "%b." "$dst"); src=${src%.}; dst=${dst%.}; cp --reflink=auto -p -- "$src" "$dst" 2>/dev/null || exec cp -p -- "$src" "$dst"'`
 	_, err := runExecOutputWithStdin(ctx, client, cmd, paths.String())
+	return err
+}
+
+func validateRemoteRemovePath(remotePath string) (string, error) {
+	if remotePath == "" {
+		return "", errors.New("refuse to remove empty path")
+	}
+	cleaned := path.Clean(remotePath)
+	if cleaned == "/" || cleaned == "." || cleaned == ".." || !strings.HasPrefix(cleaned, "/") {
+		return "", fmt.Errorf("refuse to recursively remove unsafe path %q", remotePath)
+	}
+	return cleaned, nil
+}
+
+func runRemoteRemove(ctx context.Context, client *ssh.Client, remotePath string) error {
+	cleaned, err := validateRemoteRemovePath(remotePath)
+	if err != nil {
+		return err
+	}
+	// Pass the path via stdin so quotes, spaces, backslashes, or newlines in filenames
+	// never touch the login shell parser. POSIX rm -rf -- without a trailing slash removes
+	// symlinks themselves without following them.
+	const cmd = `/bin/sh -c 'p=$(cat; printf .); p=${p%.}; [ -n "$p" ] && [ "$p" != "/" ] || exit 2; exec rm -rf -- "$p"'`
+	_, err = runExecOutputWithStdin(ctx, client, cmd, cleaned)
 	return err
 }

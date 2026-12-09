@@ -156,6 +156,7 @@ export const App: React.FC = () => {
 
   const [predictedDrop, setPredictedDrop] = useState<{ side: 'left' | 'right'; route: RouteMode } | null>(null);
   const [toast, setToast] = useState<string>('');
+  const deletingPathsRef = useRef<Set<string>>(new Set());
   const [focusPathSignal, setFocusPathSignal] = useState(0);
   const [focusFilterSignal, setFocusFilterSignal] = useState(0);
 
@@ -217,13 +218,17 @@ export const App: React.FC = () => {
   }, [columnConfig]);
 
   const toastTimer = useRef<number | null>(null);
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, durationMs = 4200) => {
     setToast(msg);
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    if (durationMs <= 0) {
+      toastTimer.current = null;
+      return;
+    }
     toastTimer.current = window.setTimeout(() => {
       toastTimer.current = null;
       setToast((cur) => (cur === msg ? '' : cur));
-    }, 4200);
+    }, durationMs);
   }, []);
 
   useEffect(() => () => {
@@ -1384,14 +1389,67 @@ export const App: React.FC = () => {
           onConfirm={async () => {
             const { side, tab, entries } = deleteModal;
             setDeleteModal(null);
-            for (const ent of entries) {
-              try {
-                await api.removePath(tab.endpointId, ent.path, ent.isDir);
-              } catch (err) {
-                showToast(t('toastDeleteFailed', { name: ent.name, err: String(err) }));
+
+            const makeKey = (p: string) => `${tab.endpointId}\0${p}`;
+            const pending = entries.filter((ent) => !deletingPathsRef.current.has(makeKey(ent.path)));
+            const deletingMsg =
+              entries.length === 1
+                ? t('toastDeleting', { name: entries[0].name })
+                : t('toastDeletingMulti', { count: entries.length });
+
+            if (pending.length === 0) {
+              showToast(deletingMsg);
+              return;
+            }
+            for (const ent of pending) {
+              deletingPathsRef.current.add(makeKey(ent.path));
+            }
+            // Keep an in-progress indicator visible while deletion runs (useful for huge remote directories).
+            showToast(deletingMsg, 0);
+
+            let hadError = false;
+            try {
+              const queue = [...pending];
+              const workers = Math.min(6, queue.length);
+              await Promise.all(
+                Array.from({ length: workers }, async () => {
+                  while (queue.length > 0) {
+                    const ent = queue.shift();
+                    if (!ent) return;
+                    try {
+                      await api.removePath(tab.endpointId, ent.path, ent.isDir);
+                    } catch (err) {
+                      hadError = true;
+                      showToast(t('toastDeleteFailed', { name: ent.name, err: String(err) }));
+                    }
+                  }
+                }),
+              );
+            } finally {
+              for (const ent of pending) {
+                deletingPathsRef.current.delete(makeKey(ent.path));
+              }
+              if (!hadError) {
+                setToast((cur) => (cur === deletingMsg ? '' : cur));
+              }
+              refreshAfterFileOperation(side, tab);
+              // Also refresh any other open tab showing the same remote/local directory.
+              const allSides: Array<['left' | 'right', PaneTab[]]> = [
+                ['left', tabsRef.current.leftTabs],
+                ['right', tabsRef.current.rightTabs],
+              ];
+              for (const [s, list] of allSides) {
+                for (const other of list) {
+                  if (
+                    other.id !== tab.id &&
+                    other.endpointId === tab.endpointId &&
+                    other.path === tab.path
+                  ) {
+                    void loadDirectory(s, other.id, other.endpointId, other.path, false);
+                  }
+                }
               }
             }
-            refreshAfterFileOperation(side, tab);
           }}
         />
       )}
