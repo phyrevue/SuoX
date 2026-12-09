@@ -75,10 +75,10 @@ interface LiveViewModalProps {
   tab: PaneTab;
   entry: Entry;
   onClose: () => void;
-  onOpenInEditor: () => void;
+  onOpenInEditor: (tab: PaneTab, entry: Entry) => void;
 }
 
-export const LiveViewModal: React.FC<LiveViewModalProps> = ({
+export const LiveViewModal: React.FC<LiveViewModalProps> = React.memo(({
   tab,
   entry,
   onClose,
@@ -89,10 +89,15 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
   const preRef = useRef<HTMLPreElement>(null);
   const offsetRef = useRef<number>(-1);
   const inFlightRef = useRef<boolean>(false);
+  const interactingRef = useRef<boolean>(false);
+  const cleanupInteractionRef = useRef<(() => void) | null>(null);
 
-  const [rect, setRect] = useState<FloatingRect>(() => loadInitialRect());
+  const rectRef = useRef<FloatingRect | null>(null);
+  if (rectRef.current === null) {
+    rectRef.current = loadInitialRect();
+  }
+  const [, setRect] = useState<FloatingRect>(rectRef.current);
   const [maximized, setMaximized] = useState(false);
-  const [interacting, setInteracting] = useState(false);
 
   const [content, setContent] = useState('');
   const [fileSize, setFileSize] = useState(entry.size);
@@ -105,24 +110,43 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
   const [intervalMs, setIntervalMs] = useState<number>(2000);
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
+  const persistRect = useCallback((next: FloatingRect) => {
     try {
-      localStorage.setItem(RECT_STORAGE_KEY, JSON.stringify(rect));
+      localStorage.setItem(RECT_STORAGE_KEY, JSON.stringify(next));
     } catch {
       // Ignore storage quota errors.
     }
-  }, [rect]);
+  }, []);
+
+  const applyRectToDOM = useCallback((next: FloatingRect, withSize: boolean) => {
+    const el = containerRef.current;
+    if (!el) return;
+    el.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
+    if (withSize) {
+      el.style.width = `${next.w}px`;
+      el.style.height = `${next.h}px`;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupInteractionRef.current?.();
+    };
+  }, []);
 
   useEffect(() => {
     const onResize = () => {
-      setRect((cur) => clampFloatingRect(cur, window.innerWidth, window.innerHeight));
+      const clamped = clampFloatingRect(rectRef.current!, window.innerWidth, window.innerHeight);
+      rectRef.current = clamped;
+      setRect(clamped);
+      persistRect(clamped);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [persistRect]);
 
   const pollOnce = useCallback(async (forceReset = false) => {
-    if (inFlightRef.current) return;
+    if (inFlightRef.current || (!forceReset && interactingRef.current)) return;
     inFlightRef.current = true;
     try {
       const fromOffset = forceReset ? -1 : offsetRef.current;
@@ -177,67 +201,103 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
     preRef.current.scrollTop = preRef.current.scrollHeight;
   }, [autoScroll, content]);
 
+  const beginPointerInteraction = (
+    e: React.PointerEvent<HTMLDivElement>,
+    withSize: boolean,
+    computeNext: (startRect: FloatingRect, dx: number, dy: number, viewW: number, viewH: number) => FloatingRect,
+  ) => {
+    cleanupInteractionRef.current?.();
+    const captureEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      // Ignore synthetic events without an active pointer.
+    }
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startRect = rectRef.current!;
+    const viewW = window.innerWidth;
+    const viewH = window.innerHeight;
+    let latestRect = startRect;
+    let rafId: number | null = null;
+    let dirty = false;
+
+    interactingRef.current = true;
+    const prevBodySelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+    if (preRef.current) {
+      preRef.current.style.pointerEvents = 'none';
+    }
+
+    const flush = () => {
+      rafId = null;
+      if (!dirty) return;
+      dirty = false;
+      applyRectToDOM(latestRect, withSize);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      latestRect = computeNext(startRect, ev.clientX - startX, ev.clientY - startY, viewW, viewH);
+      rectRef.current = latestRect;
+      dirty = true;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flush);
+      }
+    };
+
+    const finish = (commitState: boolean) => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      interactingRef.current = false;
+      document.body.style.userSelect = prevBodySelect;
+      if (preRef.current) {
+        preRef.current.style.pointerEvents = '';
+      }
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) {
+          captureEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore if element is already detached.
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      cleanupInteractionRef.current = null;
+
+      if (commitState) {
+        applyRectToDOM(latestRect, withSize);
+        rectRef.current = latestRect;
+        setRect(latestRect);
+        persistRect(latestRect);
+      }
+    };
+
+    const onUp = () => finish(true);
+
+    cleanupInteractionRef.current = () => finish(false);
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
   const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || maximized) return;
     if ((e.target as HTMLElement).closest('button, select, input, a')) return;
     e.preventDefault();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startRect = rect;
-    setInteracting(true);
-
-    const onMove = (ev: PointerEvent) => {
-      setRect(
-        moveFloatingRect(
-          startRect,
-          ev.clientX - startX,
-          ev.clientY - startY,
-          window.innerWidth,
-          window.innerHeight,
-        ),
-      );
-    };
-    const onUp = () => {
-      setInteracting(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    beginPointerInteraction(e, false, moveFloatingRect);
   };
 
   const startResize = (edge: ResizeEdge) => (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || maximized) return;
     e.preventDefault();
     e.stopPropagation();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startRect = rect;
-    setInteracting(true);
-
-    const onMove = (ev: PointerEvent) => {
-      setRect(
-        resizeFloatingRect(
-          startRect,
-          edge,
-          ev.clientX - startX,
-          ev.clientY - startY,
-          window.innerWidth,
-          window.innerHeight,
-        ),
-      );
-    };
-    const onUp = () => {
-      setInteracting(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    beginPointerInteraction(e, true, (startRect, dx, dy, viewW, viewH) =>
+      resizeFloatingRect(startRect, edge, dx, dy, viewW, viewH),
+    );
   };
 
   const handleScroll = () => {
@@ -261,9 +321,26 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
     }
   };
 
+  const liveRect = rectRef.current!;
   const windowStyle: React.CSSProperties = maximized
-    ? { left: 12, top: 12, width: 'calc(100vw - 24px)', height: 'calc(100vh - 24px)' }
-    : { left: rect.x, top: rect.y, width: rect.w, height: rect.h };
+    ? {
+        left: 0,
+        top: 0,
+        transform: 'translate3d(12px, 12px, 0)',
+        width: 'calc(100vw - 24px)',
+        height: 'calc(100vh - 24px)',
+        contain: 'layout style',
+      }
+    : {
+        left: 0,
+        top: 0,
+        transform: `translate3d(${liveRect.x}px, ${liveRect.y}px, 0)`,
+        width: liveRect.w,
+        height: liveRect.h,
+        willChange: 'transform',
+        backfaceVisibility: 'hidden',
+        contain: 'layout style',
+      };
 
   return (
     <div
@@ -277,9 +354,7 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
         }
       }}
       style={windowStyle}
-      className={`fixed z-50 flex flex-col bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-2xl text-[var(--text-primary)] overflow-hidden focus:outline-none ${
-        interacting ? 'select-none' : ''
-      }`}
+      className="fixed z-50 flex flex-col bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-[0_12px_32px_rgba(0,0,0,0.28)] text-[var(--text-primary)] overflow-hidden focus:outline-none"
     >
       {/* Draggable Title Bar */}
       <div
@@ -377,7 +452,7 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
             type="button"
             onClick={() => {
               onClose();
-              onOpenInEditor();
+              onOpenInEditor(tab, entry);
             }}
             className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] flex items-center gap-1"
           >
@@ -417,6 +492,7 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
       <pre
         ref={preRef}
         onScroll={handleScroll}
+        style={{ contain: 'layout style paint' }}
         className="flex-1 overflow-auto p-3.5 m-0 font-mono text-[12px] leading-relaxed bg-[var(--bg-canvas)] text-[var(--text-primary)] whitespace-pre select-text"
       >
         {loading
@@ -443,4 +519,4 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = ({
       )}
     </div>
   );
-};
+});

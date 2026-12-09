@@ -146,6 +146,7 @@ export const App: React.FC = () => {
   const [mkdirModal, setMkdirModal] = useState<{ side: 'left' | 'right'; tab: PaneTab } | null>(null);
   const [newFileModal, setNewFileModal] = useState<{ side: 'left' | 'right'; tab: PaneTab } | null>(null);
   const [liveViewModal, setLiveViewModal] = useState<{ tab: PaneTab; entry: Entry } | null>(null);
+  const closeLiveView = useCallback(() => setLiveViewModal(null), []);
   const [renameModal, setRenameModal] = useState<{ side: 'left' | 'right'; tab: PaneTab; entry: Entry } | null>(null);
   const [deleteModal, setDeleteModal] = useState<{ side: 'left' | 'right'; tab: PaneTab; entries: Entry[] } | null>(null);
   const [openWithModal, setOpenWithModal] = useState<{
@@ -1458,8 +1459,8 @@ export const App: React.FC = () => {
         <LiveViewModal
           tab={liveViewModal.tab}
           entry={liveViewModal.entry}
-          onClose={() => setLiveViewModal(null)}
-          onOpenInEditor={() => void handleEditFile(liveViewModal.tab, liveViewModal.entry)}
+          onClose={closeLiveView}
+          onOpenInEditor={handleEditFile}
         />
       )}
 
