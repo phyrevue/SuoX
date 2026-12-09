@@ -13,6 +13,9 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+//go:embed build/appicon.png
+var appIcon []byte
+
 const (
 	windowMinWidth  = 720
 	windowMinHeight = 480
@@ -40,6 +43,7 @@ func main() {
 			app,
 		},
 		Linux: &linux.Options{
+			Icon:                appIcon,
 			WindowIsTranslucent: false,
 			ProgramName:         "suox",
 		},

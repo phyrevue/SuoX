@@ -1,6 +1,12 @@
-# SuoX
+<p align="center">
+  <img src="../assets/logo.svg" width="88" height="88" alt="SuoX logo" />
+</p>
 
-[English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [Português](README.pt.md) · **Русский** · [Italiano](README.it.md) · [Tiếng Việt](README.vi.md)
+<h1 align="center">SuoX</h1>
+
+<p align="center">
+  <a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.pt.md">Português</a> · <strong>Русский</strong> · <a href="README.it.md">Italiano</a> · <a href="README.vi.md">Tiếng Việt</a>
+</p>
 
 SuoX — двухпанельный настольный клиент SFTP/SSH. Каждая панель может независимо открывать локальный каталог или удалённый сайт. Если политики сайтов и сеть позволяют, файлы передаются напрямую между серверами.
 

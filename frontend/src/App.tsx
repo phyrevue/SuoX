@@ -8,7 +8,6 @@ import {
   Moon,
   Server,
   Settings,
-  Shield,
   Sun,
   X,
 } from 'lucide-react';
@@ -44,6 +43,7 @@ import { SyncDiffModal } from './components/SyncDiffModal';
 import { TooltipLayer } from './components/TooltipLayer';
 import { OpenWithDialog } from './components/OpenWithDialog';
 import { LiveViewModal } from './components/LiveViewModal';
+import { BrandLogo } from './components/BrandLogo';
 import {
   CommandPalette,
   ConfirmDeleteDialog,
@@ -1113,9 +1113,7 @@ export const App: React.FC = () => {
       <header className="h-10 flex items-center justify-between gap-2 px-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] shrink-0 select-none">
         <div className="flex items-center gap-1.5 min-w-0">
           <div className="flex items-center gap-1.5 font-semibold text-xs tracking-wide pr-2.5 mr-0.5 border-r border-[var(--border-subtle)] shrink-0">
-            <span className="w-5 h-5 rounded-md bg-blue-500/12 border border-blue-500/25 flex items-center justify-center shrink-0">
-              <Shield className="w-3.5 h-3.5 text-blue-500" />
-            </span>
+            <BrandLogo className="w-5 h-5 shrink-0" />
             <span>{t('appName')}</span>
           </div>
 

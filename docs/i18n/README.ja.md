@@ -1,6 +1,12 @@
-# SuoX
+<p align="center">
+  <img src="../assets/logo.svg" width="88" height="88" alt="SuoX logo" />
+</p>
 
-[English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · **日本語** · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [Português](README.pt.md) · [Русский](README.ru.md) · [Italiano](README.it.md) · [Tiếng Việt](README.vi.md)
+<h1 align="center">SuoX</h1>
+
+<p align="center">
+  <a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <strong>日本語</strong> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.pt.md">Português</a> · <a href="README.ru.md">Русский</a> · <a href="README.it.md">Italiano</a> · <a href="README.vi.md">Tiếng Việt</a>
+</p>
 
 SuoX は 2 ペイン構成の SFTP/SSH デスクトップクライアントです。左右のペインでローカルディレクトリやリモートサイトを個別に開け、サイト設定とネットワーク条件が満たされればサーバー間で直接ファイル転送できます。
 

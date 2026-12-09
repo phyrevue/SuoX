@@ -1,6 +1,12 @@
-# SuoX
+<p align="center">
+  <img src="../assets/logo.svg" width="88" height="88" alt="SuoX logo" />
+</p>
 
-[English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · **Deutsch** · [Español](README.es.md) · [Português](README.pt.md) · [Русский](README.ru.md) · [Italiano](README.it.md) · [Tiếng Việt](README.vi.md)
+<h1 align="center">SuoX</h1>
+
+<p align="center">
+  <a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> · <strong>Deutsch</strong> · <a href="README.es.md">Español</a> · <a href="README.pt.md">Português</a> · <a href="README.ru.md">Русский</a> · <a href="README.it.md">Italiano</a> · <a href="README.vi.md">Tiếng Việt</a>
+</p>
 
 SuoX ist ein zweispaltiger SFTP/SSH-Desktop-Client. Beide Bereiche können unabhängig voneinander lokale Verzeichnisse oder entfernte Server öffnen. Wenn Richtlinien und Netzwerk es erlauben, werden Dateien direkt von Server zu Server übertragen.
 

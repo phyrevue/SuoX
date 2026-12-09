@@ -14,7 +14,6 @@ import {
   Palette,
   Plus,
   RefreshCw,
-  Shield,
   SlidersHorizontal,
   Sparkles,
   Type,
@@ -30,6 +29,7 @@ import type {
   UpdateInfo,
 } from '../types/models';
 import { LOCALE_OPTIONS, useI18n, type Locale } from '../i18n';
+import { BrandLogo } from './BrandLogo';
 import { useModalA11y } from '../utils/useModalA11y';
 
 export const DEFAULT_FONT_SIZE = 12;
@@ -720,9 +720,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               <>
                 {/* App Identity Banner */}
                 <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-4 flex items-center gap-3.5">
-                  <div className="w-11 h-11 rounded-xl bg-blue-600/15 border border-blue-500/30 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <Shield className="w-6 h-6" />
-                  </div>
+                  <BrandLogo className="w-11 h-11 shrink-0" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="text-[14px] font-semibold text-[var(--text-primary)]">
