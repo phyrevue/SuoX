@@ -211,6 +211,10 @@ export interface EditEvent {
   updatedAt: number;
 }
 
+export interface DisconnectEvent {
+  siteID: string;
+}
+
 export interface ReconnectEvent {
   siteID: string;
   resumed: number;

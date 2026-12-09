@@ -7,6 +7,8 @@ import (
 	"io"
 	"time"
 	"unicode/utf8"
+
+	"tuu-sftp/internal/core/transfer"
 )
 
 const (
@@ -31,10 +33,6 @@ func (a *App) ReadFileTail(endpointID, filePath string, fromOffset int64, maxByt
 	if a.ctx == nil {
 		return FileTailChunk{}, errors.New("application not initialized")
 	}
-	ep, err := a.resolveEndpoint(endpointID)
-	if err != nil {
-		return FileTailChunk{}, err
-	}
 	if maxBytes <= 0 {
 		maxBytes = defaultTailWindow
 	}
@@ -42,88 +40,90 @@ func (a *App) ReadFileTail(endpointID, filePath string, fromOffset int64, maxByt
 		maxBytes = maxTailChunkBytes
 	}
 
-	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
-	defer cancel()
+	return withReadReconnect(a, a.ctx, endpointID, func(ep transfer.EndpointInfo) (FileTailChunk, error) {
+		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		defer cancel()
 
-	st, err := ep.FS.Stat(ctx, filePath)
-	if err != nil {
-		return FileTailChunk{}, err
-	}
-	if st.IsDir {
-		return FileTailChunk{}, errors.New("cannot view directory as text")
-	}
-
-	reset := false
-	truncated := false
-	start := fromOffset
-	if start < 0 || start > st.Size {
-		reset = true
-		if st.Size > maxBytes {
-			start = st.Size - maxBytes
-			truncated = true
-		} else {
-			start = 0
+		st, err := ep.FS.Stat(ctx, filePath)
+		if err != nil {
+			return FileTailChunk{}, err
 		}
-	}
-
-	if start == st.Size {
-		return FileTailChunk{
-			Offset: st.Size,
-			Size:   st.Size,
-			Reset:  reset,
-		}, nil
-	}
-
-	rc, err := ep.FS.OpenRead(ctx, filePath, start)
-	if err != nil {
-		return FileTailChunk{}, err
-	}
-	defer rc.Close()
-
-	data, err := io.ReadAll(io.LimitReader(rc, maxBytes))
-	if err != nil {
-		return FileTailChunk{}, err
-	}
-	nextOffset := start + int64(len(data))
-
-	// When a capped incremental read ends mid-UTF-8 rune, step back up to 3 bytes
-	// so the next poll resumes cleanly on a character boundary.
-	if int64(len(data)) == maxBytes && nextOffset < st.Size {
-		trim := trailingIncompleteUTF8Bytes(data)
-		if trim > 0 {
-			data = data[:len(data)-trim]
-			nextOffset -= int64(trim)
+		if st.IsDir {
+			return FileTailChunk{}, errors.New("cannot view directory as text")
 		}
-	}
 
-	// If initial tail load landed mid-line/mid-rune, align to the next newline when nearby.
-	if truncated && len(data) > 0 {
-		if idx := bytes.IndexByte(data, '\n'); idx >= 0 && idx < 512 && idx+1 < len(data) {
-			data = data[idx+1:]
-		} else {
-			for len(data) > 0 && (data[0]&0xC0) == 0x80 {
-				data = data[1:]
+		reset := false
+		truncated := false
+		start := fromOffset
+		if start < 0 || start > st.Size {
+			reset = true
+			if st.Size > maxBytes {
+				start = st.Size - maxBytes
+				truncated = true
+			} else {
+				start = 0
 			}
 		}
-	}
 
-	if bytes.IndexByte(data, 0) >= 0 {
+		if start == st.Size {
+			return FileTailChunk{
+				Offset: st.Size,
+				Size:   st.Size,
+				Reset:  reset,
+			}, nil
+		}
+
+		rc, err := ep.FS.OpenRead(ctx, filePath, start)
+		if err != nil {
+			return FileTailChunk{}, err
+		}
+		defer rc.Close()
+
+		data, err := io.ReadAll(io.LimitReader(rc, maxBytes))
+		if err != nil {
+			return FileTailChunk{}, err
+		}
+		nextOffset := start + int64(len(data))
+
+		// When a capped incremental read ends mid-UTF-8 rune, step back up to 3 bytes
+		// so the next poll resumes cleanly on a character boundary.
+		if int64(len(data)) == maxBytes && nextOffset < st.Size {
+			trim := trailingIncompleteUTF8Bytes(data)
+			if trim > 0 {
+				data = data[:len(data)-trim]
+				nextOffset -= int64(trim)
+			}
+		}
+
+		// If initial tail load landed mid-line/mid-rune, align to the next newline when nearby.
+		if truncated && len(data) > 0 {
+			if idx := bytes.IndexByte(data, '\n'); idx >= 0 && idx < 512 && idx+1 < len(data) {
+				data = data[idx+1:]
+			} else {
+				for len(data) > 0 && (data[0]&0xC0) == 0x80 {
+					data = data[1:]
+				}
+			}
+		}
+
+		if bytes.IndexByte(data, 0) >= 0 {
+			return FileTailChunk{
+				Offset:    nextOffset,
+				Size:      st.Size,
+				Reset:     reset,
+				Truncated: truncated,
+				Binary:    true,
+			}, nil
+		}
+
 		return FileTailChunk{
+			Content:   string(data),
 			Offset:    nextOffset,
 			Size:      st.Size,
 			Reset:     reset,
 			Truncated: truncated,
-			Binary:    true,
 		}, nil
-	}
-
-	return FileTailChunk{
-		Content:   string(data),
-		Offset:    nextOffset,
-		Size:      st.Size,
-		Reset:     reset,
-		Truncated: truncated,
-	}, nil
+	})
 }
 
 func trailingIncompleteUTF8Bytes(data []byte) int {

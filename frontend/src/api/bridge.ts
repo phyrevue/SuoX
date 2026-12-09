@@ -4,6 +4,7 @@ import type {
   CompareSummary,
   ConnectResult,
   DiffEntry,
+  DisconnectEvent,
   EditEvent,
   EditSessionInfo,
   EditorCandidate,
@@ -33,6 +34,7 @@ interface WailsAppBindings {
   DeleteSite: (siteID: string) => Promise<void>;
   ImportSSHConfig: () => Promise<Site[]>;
   ConnectSite: (siteID: string, secretOverride: string) => Promise<ConnectResult>;
+  ReconnectSite: (siteID: string) => Promise<ConnectResult>;
   TrustHostKey: (knownHostLine: string) => Promise<void>;
   DisconnectSite: (siteID: string) => Promise<void>;
   ListDir: (endpointID: string, dirPath: string) => Promise<Entry[]>;
@@ -104,6 +106,7 @@ export const api = {
   deleteSite: (siteID: string) => app().DeleteSite(siteID),
   importSSHConfig: () => app().ImportSSHConfig(),
   connectSite: (siteID: string, secretOverride = '') => app().ConnectSite(siteID, secretOverride),
+  reconnectSite: (siteID: string) => app().ReconnectSite(siteID),
   trustHostKey: (knownHostLine: string) => app().TrustHostKey(knownHostLine),
   disconnectSite: (siteID: string) => app().DisconnectSite(siteID),
   listDir: (endpointID: string, dirPath: string) => app().ListDir(endpointID, dirPath),
@@ -155,6 +158,14 @@ export const api = {
     }
     return window.runtime.EventsOn('edit:event', (data: unknown) => {
       cb(data as EditEvent);
+    });
+  },
+  onSiteDisconnected: (cb: (ev: DisconnectEvent) => void): (() => void) => {
+    if (!window.runtime?.EventsOn) {
+      return () => {};
+    }
+    return window.runtime.EventsOn('site:disconnected', (data: unknown) => {
+      cb(data as DisconnectEvent);
     });
   },
   onSiteReconnected: (cb: (ev: ReconnectEvent) => void): (() => void) => {

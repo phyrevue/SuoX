@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -37,6 +39,8 @@ type Pool struct {
 	mu           sync.RWMutex
 	sessions     map[string]*ManagedSession
 	connectLocks map[string]*sync.Mutex
+	lastSecrets  map[string]string
+	reconnCancel map[string]context.CancelFunc
 	creds        *auth.CredentialStore
 	knownHosts   *KnownHostsManager
 	onDisconnect func(siteID string)
@@ -47,6 +51,8 @@ func NewPool(creds *auth.CredentialStore, kh *KnownHostsManager) *Pool {
 	return &Pool{
 		sessions:     make(map[string]*ManagedSession),
 		connectLocks: make(map[string]*sync.Mutex),
+		lastSecrets:  make(map[string]string),
+		reconnCancel: make(map[string]context.CancelFunc),
 		creds:        creds,
 		knownHosts:   kh,
 	}
@@ -231,6 +237,53 @@ func (p *Pool) Connect(ctx context.Context, site store.Site, secretOverride stri
 	}
 	p.mu.RUnlock()
 
+	return p.dialAndRegisterLocked(ctx, site, secretOverride)
+}
+
+// Reconnect establishes a fresh session for site when disconnected, or replaces
+// a dead session matching stale. It is serialized per site so concurrent refreshes
+// dial only once. The boolean return reports whether this call created a new session.
+func (p *Pool) Reconnect(ctx context.Context, site store.Site, stale *ManagedSession) (*ManagedSession, bool, error) {
+	lock := p.siteLock(site.ID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	p.mu.Lock()
+	existing, ok := p.sessions[site.ID]
+	if ok && existing != stale {
+		p.mu.Unlock()
+		return existing, false, nil
+	}
+	var toClose *ManagedSession
+	if ok && existing == stale {
+		delete(p.sessions, site.ID)
+		toClose = existing
+	}
+	secretOverride := p.lastSecrets[site.ID]
+	dcb := p.onDisconnect
+	p.mu.Unlock()
+
+	if toClose != nil {
+		if dcb != nil {
+			dcb(site.ID)
+		}
+		p.closeSession(toClose)
+	}
+
+	sess, err := p.dialAndRegisterLocked(ctx, site, secretOverride)
+	if err != nil {
+		return nil, false, err
+	}
+	return sess, true, nil
+}
+
+func (p *Pool) dialAndRegisterLocked(ctx context.Context, site store.Site, secretOverride string) (*ManagedSession, error) {
+	if secretOverride == "" {
+		p.mu.RLock()
+		secretOverride = p.lastSecrets[site.ID]
+		p.mu.RUnlock()
+	}
+
 	client, hostPubKey, err := p.dialDedicatedWithHostKey(ctx, site, secretOverride)
 	if err != nil {
 		return nil, err
@@ -296,6 +349,13 @@ func (p *Pool) Connect(ctx context.Context, site store.Site, secretOverride stri
 	go p.keepaliveLoop(keepCtx, site, secretOverride, sess)
 
 	p.mu.Lock()
+	if cancelReconn, ok := p.reconnCancel[site.ID]; ok {
+		cancelReconn()
+		delete(p.reconnCancel, site.ID)
+	}
+	if secretOverride != "" {
+		p.lastSecrets[site.ID] = secretOverride
+	}
 	p.sessions[site.ID] = sess
 	p.mu.Unlock()
 	return sess, nil
@@ -316,6 +376,11 @@ func (p *Pool) Disconnect(siteID string) {
 	sess, ok := p.sessions[siteID]
 	if ok {
 		delete(p.sessions, siteID)
+	}
+	delete(p.lastSecrets, siteID)
+	if cancelReconn, hasReconn := p.reconnCancel[siteID]; hasReconn {
+		cancelReconn()
+		delete(p.reconnCancel, siteID)
 	}
 	p.mu.Unlock()
 	if ok {
@@ -353,6 +418,11 @@ func (p *Pool) CloseAll() {
 		all = append(all, sess)
 		delete(p.sessions, id)
 	}
+	for id, cancel := range p.reconnCancel {
+		cancel()
+		delete(p.reconnCancel, id)
+	}
+	clear(p.lastSecrets)
 	p.mu.Unlock()
 	for _, sess := range all {
 		if sess.cancelKeepalive != nil {
@@ -383,7 +453,14 @@ func (p *Pool) keepaliveLoop(ctx context.Context, site store.Site, secretOverrid
 						dcb(site.ID)
 					}
 					if p.disconnectIfCurrent(site.ID, sess) {
-						go p.autoReconnect(site, secretOverride)
+						reconnCtx, cancel := context.WithCancel(context.Background())
+						p.mu.Lock()
+						if prev, exists := p.reconnCancel[site.ID]; exists {
+							prev()
+						}
+						p.reconnCancel[site.ID] = cancel
+						p.mu.Unlock()
+						go p.autoReconnect(reconnCtx, site, secretOverride)
 					}
 					return
 				}
@@ -412,15 +489,26 @@ func sendKeepalive(client *ssh.Client, timeout time.Duration) error {
 	}
 }
 
-func (p *Pool) autoReconnect(site store.Site, secretOverride string) {
-	backoffs := []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second}
+func (p *Pool) autoReconnect(ctx context.Context, site store.Site, secretOverride string) {
+	defer func() {
+		p.mu.Lock()
+		delete(p.reconnCancel, site.ID)
+		p.mu.Unlock()
+	}()
+	backoffs := []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
 	for _, wait := range backoffs {
-		time.Sleep(wait)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 		// Abort if user already manually reconnected.
 		if _, ok := p.Get(site.ID); ok {
 			return
 		}
-		rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		_, err := p.Connect(rctx, site, secretOverride)
 		cancel()
 		if err == nil {
@@ -432,7 +520,56 @@ func (p *Pool) autoReconnect(site store.Site, secretOverride string) {
 			}
 			return
 		}
+		var hkErr *HostKeyError
+		if errors.As(err, &hkErr) {
+			return
+		}
 	}
+}
+
+// IsConnectionLostError reports whether err indicates a dropped SSH/SFTP
+// transport rather than a normal remote filesystem error (e.g. not found or permission denied).
+func IsConnectionLostError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, vfs.ErrNotFound) ||
+		errors.Is(err, vfs.ErrPermission) ||
+		errors.Is(err, vfs.ErrAlreadyExists) ||
+		errors.Is(err, vfs.ErrUnsupported) {
+		return false
+	}
+	if errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
+		errors.Is(err, sftp.ErrSSHFxNoConnection) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ETIMEDOUT) ||
+		errors.Is(err, syscall.ECONNABORTED) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"connection lost",
+		"broken pipe",
+		"connection reset",
+		"use of closed",
+		"channel closed",
+		"ssh: disconnect",
+		"unexpected eof",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func runExecOutputWithStdin(ctx context.Context, client *ssh.Client, cmd string, stdin string) (string, error) {

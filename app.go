@@ -75,22 +75,31 @@ func (a *App) startup(ctx context.Context) {
 			runtime.EventsEmit(a.ctx, "edit:event", ev)
 		}
 	})
-	a.pool.SetOnDisconnect(func(siteID string) {
-		if a.queue != nil {
-			a.queue.SuspendTasksForEndpoint("sftp:" + siteID)
-		}
+	a.pool.SetOnDisconnect(a.handleSiteDisconnected)
+	a.pool.SetOnReconnect(a.handleSiteReconnected)
+}
+
+func (a *App) handleSiteDisconnected(siteID string) {
+	if a.queue != nil {
+		a.queue.SuspendTasksForEndpoint("sftp:" + siteID)
+	}
+	if a.s2sProvider != nil {
 		a.s2sProvider.RevokePasswordSite(siteID)
-	})
-	a.pool.SetOnReconnect(func(siteID string) {
-		resumed := 0
-		if a.queue != nil {
-			resumed = a.queue.ResumeTasksForEndpoint("sftp:" + siteID)
-		}
-		a.recoverInterruptedEdits("sftp:" + siteID)
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "site:reconnected", reconnectEvent{SiteID: siteID, Resumed: resumed})
-		}
-	})
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "site:disconnected", disconnectEvent{SiteID: siteID})
+	}
+}
+
+func (a *App) handleSiteReconnected(siteID string) {
+	resumed := 0
+	if a.queue != nil {
+		resumed = a.queue.ResumeTasksForEndpoint("sftp:" + siteID)
+	}
+	a.recoverInterruptedEdits("sftp:" + siteID)
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "site:reconnected", reconnectEvent{SiteID: siteID, Resumed: resumed})
+	}
 }
 
 func (a *App) domReady(ctx context.Context) {
@@ -110,6 +119,16 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 }
 
+func (a *App) endpointInfoForSession(siteID string, sess *sshpool.ManagedSession) (transfer.EndpointInfo, error) {
+	policy, err := a.db.GetSite(siteID)
+	if err != nil {
+		return transfer.EndpointInfo{}, fmt.Errorf("load transfer policy for site %s: %w", siteID, err)
+	}
+	site := sess.Site
+	site.ConservativeMove = policy.ConservativeMove
+	return transfer.EndpointInfo{FS: sess.FS, Site: site}, nil
+}
+
 func (a *App) resolveEndpoint(endpointID string) (transfer.EndpointInfo, error) {
 	if endpointID == "" || endpointID == "local" {
 		return transfer.EndpointInfo{FS: a.localFS}, nil
@@ -122,13 +141,77 @@ func (a *App) resolveEndpoint(endpointID string) (transfer.EndpointInfo, error) 
 	if !ok {
 		return transfer.EndpointInfo{}, fmt.Errorf("site %s is not connected", siteID)
 	}
-	policy, err := a.db.GetSite(siteID)
-	if err != nil {
-		return transfer.EndpointInfo{}, fmt.Errorf("load transfer policy for site %s: %w", siteID, err)
+	return a.endpointInfoForSession(siteID, sess)
+}
+
+// resolveEndpointAutoReconnect resolves endpointID, automatically reconnecting a
+// disconnected remote site on demand (Xftp-style recovery on refresh/action).
+func (a *App) resolveEndpointAutoReconnect(ctx context.Context, endpointID string) (transfer.EndpointInfo, *sshpool.ManagedSession, error) {
+	if endpointID == "" || endpointID == "local" {
+		return transfer.EndpointInfo{FS: a.localFS}, nil, nil
 	}
-	site := sess.Site
-	site.ConservativeMove = policy.ConservativeMove
-	return transfer.EndpointInfo{FS: sess.FS, Site: site}, nil
+	if a.pool == nil || a.db == nil {
+		return transfer.EndpointInfo{}, nil, errors.New("application not initialized")
+	}
+	siteID := strings.TrimPrefix(endpointID, "sftp:")
+	if sess, ok := a.pool.Get(siteID); ok {
+		ep, err := a.endpointInfoForSession(siteID, sess)
+		return ep, sess, err
+	}
+	site, err := a.db.GetSite(siteID)
+	if err != nil {
+		return transfer.EndpointInfo{}, nil, fmt.Errorf("site %s is not connected", siteID)
+	}
+	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	sess, reconnected, err := a.pool.Reconnect(rctx, site, nil)
+	if err != nil {
+		return transfer.EndpointInfo{}, nil, err
+	}
+	if reconnected {
+		a.handleSiteReconnected(siteID)
+	}
+	ep, err := a.endpointInfoForSession(siteID, sess)
+	return ep, sess, err
+}
+
+// withReadReconnect runs an idempotent read operation and, if the underlying SSH/SFTP
+// transport died silently (e.g. after sleep or network switch), drops the stale session,
+// reconnects once, and retries transparently.
+func withReadReconnect[T any](a *App, ctx context.Context, endpointID string, op func(transfer.EndpointInfo) (T, error)) (T, error) {
+	var zero T
+	ep, sess, err := a.resolveEndpointAutoReconnect(ctx, endpointID)
+	if err != nil {
+		return zero, err
+	}
+	res, err := op(ep)
+	if err == nil || sess == nil || !sshpool.IsConnectionLostError(err) {
+		return res, err
+	}
+
+	siteID := strings.TrimPrefix(endpointID, "sftp:")
+	site, siteErr := a.db.GetSite(siteID)
+	if siteErr != nil {
+		return zero, err
+	}
+	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	newSess, reconnected, reconnErr := a.pool.Reconnect(rctx, site, sess)
+	if reconnErr != nil {
+		return zero, reconnErr
+	}
+	if reconnected {
+		a.handleSiteReconnected(siteID)
+	}
+	newEp, epErr := a.endpointInfoForSession(siteID, newSess)
+	if epErr != nil {
+		return zero, epErr
+	}
+	return op(newEp)
+}
+
+type disconnectEvent struct {
+	SiteID string `json:"siteID"`
 }
 
 type reconnectEvent struct {
@@ -329,12 +412,42 @@ func (a *App) DisconnectSite(siteID string) {
 	}
 }
 
-func (a *App) ListDir(endpointID, dirPath string) ([]vfs.Entry, error) {
-	ep, err := a.resolveEndpoint(endpointID)
-	if err != nil {
-		return nil, err
+// ReconnectSite explicitly recovers a disconnected or dead remote site session,
+// returning HostKeyPrompt when host key verification requires user confirmation.
+func (a *App) ReconnectSite(siteID string) ConnectResult {
+	if a.db == nil || a.pool == nil {
+		return ConnectResult{Error: "application not initialized"}
 	}
-	return ep.FS.List(a.ctx, dirPath)
+	site, err := a.db.GetSite(siteID)
+	if err != nil {
+		return ConnectResult{Error: err.Error()}
+	}
+	stale, _ := a.pool.Get(siteID)
+	rctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	sess, reconnected, err := a.pool.Reconnect(rctx, site, stale)
+	if err != nil {
+		var hkErr *sshpool.HostKeyError
+		if errors.As(err, &hkErr) {
+			return ConnectResult{HostKeyPrompt: hkErr}
+		}
+		return ConnectResult{Error: err.Error()}
+	}
+	if reconnected {
+		a.handleSiteReconnected(siteID)
+	}
+	return ConnectResult{
+		Connected:     true,
+		EndpointID:    sess.FS.ID(),
+		ExecSupported: sess.ExecSupported,
+		RemoteHashCmd: sess.RemoteHashCmd,
+	}
+}
+
+func (a *App) ListDir(endpointID, dirPath string) ([]vfs.Entry, error) {
+	return withReadReconnect(a, a.ctx, endpointID, func(ep transfer.EndpointInfo) ([]vfs.Entry, error) {
+		return ep.FS.List(a.ctx, dirPath)
+	})
 }
 
 // singleName rejects anything that is not exactly one path component, so the
@@ -350,7 +463,7 @@ func (a *App) MakeDir(endpointID, parentDir, name string) error {
 	if err := singleName(name); err != nil {
 		return err
 	}
-	ep, err := a.resolveEndpoint(endpointID)
+	ep, _, err := a.resolveEndpointAutoReconnect(a.ctx, endpointID)
 	if err != nil {
 		return err
 	}
@@ -361,7 +474,7 @@ func (a *App) CreateFile(endpointID, parentDir, name string) error {
 	if err := singleName(name); err != nil {
 		return err
 	}
-	ep, err := a.resolveEndpoint(endpointID)
+	ep, _, err := a.resolveEndpointAutoReconnect(a.ctx, endpointID)
 	if err != nil {
 		return err
 	}
@@ -382,7 +495,7 @@ func (a *App) RenamePath(endpointID, oldPath, newName string) error {
 	if err := singleName(newName); err != nil {
 		return err
 	}
-	ep, err := a.resolveEndpoint(endpointID)
+	ep, _, err := a.resolveEndpointAutoReconnect(a.ctx, endpointID)
 	if err != nil {
 		return err
 	}
@@ -391,7 +504,7 @@ func (a *App) RenamePath(endpointID, oldPath, newName string) error {
 }
 
 func (a *App) RemovePath(endpointID, targetPath string, recursive bool) error {
-	ep, err := a.resolveEndpoint(endpointID)
+	ep, _, err := a.resolveEndpointAutoReconnect(a.ctx, endpointID)
 	if err != nil {
 		return err
 	}
@@ -401,6 +514,16 @@ func (a *App) RemovePath(endpointID, targetPath string, recursive bool) error {
 func (a *App) EnqueueTransfer(req transfer.EnqueueRequest) (store.TransferTask, error) {
 	if a.queue == nil {
 		return store.TransferTask{}, errors.New("transfer queue not initialized")
+	}
+	if strings.HasPrefix(req.SrcEndpoint, "sftp:") {
+		if _, _, err := a.resolveEndpointAutoReconnect(a.ctx, req.SrcEndpoint); err != nil {
+			return store.TransferTask{}, err
+		}
+	}
+	if strings.HasPrefix(req.DstEndpoint, "sftp:") && req.DstEndpoint != req.SrcEndpoint {
+		if _, _, err := a.resolveEndpointAutoReconnect(a.ctx, req.DstEndpoint); err != nil {
+			return store.TransferTask{}, err
+		}
 	}
 	return a.queue.Enqueue(a.ctx, req)
 }
@@ -489,6 +612,11 @@ func (a *App) recoverInterruptedEdits(endpointID string) {
 func (a *App) OpenRemoteEdit(endpointID, remotePath, editorCmd string) (edit.SessionInfo, error) {
 	if a.editMgr == nil {
 		return edit.SessionInfo{}, errors.New("edit manager not initialized")
+	}
+	if strings.HasPrefix(endpointID, "sftp:") {
+		if _, _, err := a.resolveEndpointAutoReconnect(a.ctx, endpointID); err != nil {
+			return edit.SessionInfo{}, err
+		}
 	}
 	return a.editMgr.OpenRemoteFile(a.ctx, endpointID, remotePath, editorCmd)
 }

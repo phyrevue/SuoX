@@ -139,6 +139,7 @@ export const App: React.FC = () => {
     error: HostKeyError;
     site: Site;
     side: 'left' | 'right';
+    reconnectTab?: PaneTab;
   } | null>(null);
 
   // Themed modal dialogs (replaces native browser prompt/confirm).
@@ -164,6 +165,8 @@ export const App: React.FC = () => {
 
   const tabsRef = useRef({ leftTabs, rightTabs, leftActiveId, rightActiveId });
   tabsRef.current = { leftTabs, rightTabs, leftActiveId, rightActiveId };
+  const sitesRef = useRef(sites);
+  sitesRef.current = sites;
   const uiRef = useRef({ syncBrowsing, conflictPolicy, preferSnapshotDownload, serverToServer, editorCmd, noExtEditorCmd, homeDir, t });
   uiRef.current = { syncBrowsing, conflictPolicy, preferSnapshotDownload, serverToServer, editorCmd, noExtEditorCmd, homeDir, t };
 
@@ -284,10 +287,19 @@ export const App: React.FC = () => {
         return 'loaded';
       } catch (err) {
         if (!isLatest()) return 'stale';
+        const rawErr = String(err);
+        const siteName =
+          sitesRef.current.find((s) => `sftp:${s.id}` === endpointId)?.name ||
+          (side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs).find((x) => x.id === tabId)?.title ||
+          endpointId;
+        const friendlyErr =
+          endpointId.startsWith('sftp:') && /is not connected|connection lost|broken pipe|connection reset|unexpected eof/i.test(rawErr)
+            ? uiRef.current.t('siteDisconnectedBanner', { site: siteName })
+            : rawErr;
         updateTab(side, tabId, (cur) => isLatest() ? ({
           ...cur,
           loading: false,
-          error: String(err),
+          error: friendlyErr,
         }) : cur);
         return 'failed';
       }
@@ -444,23 +456,96 @@ export const App: React.FC = () => {
       void refreshEditSessions();
     });
 
+    const unsubDisconn = api.onSiteDisconnected((ev) => {
+      const endpointId = `sftp:${ev.siteID}`;
+      const siteName = sitesRef.current.find((s) => s.id === ev.siteID)?.name || ev.siteID;
+      const msg = uiRef.current.t('siteDisconnectedBanner', { site: siteName });
+      for (const side of ['left', 'right'] as const) {
+        const list = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
+        for (const tab of list) {
+          if (tab.endpointId === endpointId) {
+            updateTab(side, tab.id, (cur) => (cur.error ? cur : { ...cur, error: msg }));
+          }
+        }
+      }
+    });
+
     const unsubReconn = api.onSiteReconnected((ev) => {
+      const siteName = sitesRef.current.find((s) => s.id === ev.siteID)?.name || ev.siteID;
       showToast(
         ev.resumed > 0
-          ? uiRef.current.t('toastReconnectedResumed', { site: ev.siteID, count: ev.resumed })
-          : uiRef.current.t('toastReconnected', { site: ev.siteID }),
+          ? uiRef.current.t('toastReconnectedResumed', { site: siteName, count: ev.resumed })
+          : uiRef.current.t('toastReconnected', { site: siteName }),
       );
       void transferStore.refresh();
+      const endpointId = `sftp:${ev.siteID}`;
+      for (const side of ['left', 'right'] as const) {
+        const list = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
+        for (const tab of list) {
+          if (tab.endpointId === endpointId && tab.error && !tab.loading) {
+            void loadDirectory(side, tab.id, tab.endpointId, tab.path, false);
+          }
+        }
+      }
     });
+
+    // When OS network returns after sleep or Wi-Fi/VPN drop, automatically recover errored remote tabs.
+    const onOnline = () => {
+      for (const side of ['left', 'right'] as const) {
+        const list = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
+        for (const tab of list) {
+          if (tab.endpointId.startsWith('sftp:') && tab.error && !tab.loading) {
+            void loadDirectory(side, tab.id, tab.endpointId, tab.path, false);
+          }
+        }
+      }
+    };
+    window.addEventListener('online', onOnline);
 
     return () => {
       mounted = false;
       unsub();
       unsubEdit();
+      unsubDisconn();
       unsubReconn();
+      window.removeEventListener('online', onOnline);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const reconnectTabInSide = useCallback(
+    async (side: 'left' | 'right', tab: PaneTab) => {
+      const siteId = tab.siteId || (tab.endpointId.startsWith('sftp:') ? tab.endpointId.slice(5) : '');
+      if (!siteId) {
+        void loadDirectory(side, tab.id, tab.endpointId, tab.path, false);
+        return;
+      }
+      const translate = uiRef.current.t;
+      const site = sitesRef.current.find((s) => s.id === siteId);
+      updateTab(side, tab.id, (cur) => ({ ...cur, loading: true }));
+      showToast(translate('toastReconnecting', { name: site?.name || tab.title }));
+      try {
+        const res = await api.reconnectSite(siteId);
+        if (res.hostKeyPrompt && site) {
+          updateTab(side, tab.id, (cur) => ({ ...cur, loading: false }));
+          setHostKeyPrompt({ error: res.hostKeyPrompt, site, side, reconnectTab: tab });
+          return;
+        }
+        if (!res.connected) {
+          const errMsg = res.error || 'unknown error';
+          updateTab(side, tab.id, (cur) => ({ ...cur, loading: false, error: errMsg }));
+          showToast(translate('toastConnectFailed', { err: errMsg }));
+          return;
+        }
+        void loadDirectory(side, tab.id, tab.endpointId, tab.path, false);
+      } catch (err) {
+        const errMsg = String(err);
+        updateTab(side, tab.id, (cur) => ({ ...cur, loading: false, error: errMsg }));
+        showToast(translate('toastConnectFailed', { err: errMsg }));
+      }
+    },
+    [loadDirectory, showToast, updateTab],
+  );
 
   const connectSiteInSide = useCallback(
     async (site: Site, side: 'left' | 'right') => {
@@ -708,8 +793,14 @@ export const App: React.FC = () => {
         onRefresh: (tabId) => {
           const list = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
           const cur = list.find((x) => x.id === tabId);
-          if (cur) void loadDirectory(side, tabId, cur.endpointId, cur.path, false);
+          if (!cur) return;
+          if (cur.endpointId.startsWith('sftp:') && cur.error) {
+            void reconnectTabInSide(side, cur);
+          } else {
+            void loadDirectory(side, tabId, cur.endpointId, cur.path, false);
+          }
         },
+        onReconnectTab: (tab) => void reconnectTabInSide(side, tab),
         onToggleHidden: (tabId) => updateTab(side, tabId, (cur) => ({ ...cur, showHidden: !cur.showHidden })),
         onFilterChange: (tabId, filter) => updateTab(side, tabId, (cur) => ({ ...cur, filter })),
         onSortChange: (tabId, sortBy) => handleSortChange(side, tabId, sortBy),
@@ -763,6 +854,7 @@ export const App: React.FC = () => {
       navigateWithSync,
       pasteEntries,
       predictRouteOnDrag,
+      reconnectTabInSide,
       uiRequests,
       updateTab,
     ],
@@ -1373,7 +1465,11 @@ export const App: React.FC = () => {
               showToast(t('toastTrustFailed', { err: String(err) }));
               return;
             }
-            void connectSiteInSide(target.site, target.side);
+            if (target.reconnectTab) {
+              void reconnectTabInSide(target.side, target.reconnectTab);
+            } else {
+              void connectSiteInSide(target.site, target.side);
+            }
           }}
         />
       )}

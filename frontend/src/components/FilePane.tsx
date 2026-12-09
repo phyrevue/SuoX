@@ -64,6 +64,7 @@ export interface PaneHandlers {
   onHistoryBack: (tabId: string) => void;
   onHistoryForward: (tabId: string) => void;
   onRefresh: (tabId: string) => void;
+  onReconnectTab: (tab: PaneTab) => void;
   onToggleHidden: (tabId: string) => void;
   onFilterChange: (tabId: string, filter: string) => void;
   onSortChange: (tabId: string, sortBy: SortKey) => void;
@@ -896,8 +897,21 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
 
       {/* Error Banner */}
       {tab.error && (
-        <div className="px-3 py-1.5 text-xs bg-rose-500/15 text-rose-600 dark:text-rose-300 border-b border-rose-500/30 shrink-0">
-          {tab.error}
+        <div className="px-3 py-1.5 text-xs bg-rose-500/15 text-rose-600 dark:text-rose-300 border-b border-rose-500/30 shrink-0 flex items-center justify-between gap-2">
+          <span className="truncate min-w-0" title={tab.error}>
+            {tab.error}
+          </span>
+          {tab.endpointId.startsWith('sftp:') && (
+            <button
+              type="button"
+              disabled={tab.loading}
+              onClick={() => handlers.onReconnectTab(tab)}
+              className="h-6 px-2.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50 transition-colors"
+            >
+              <RefreshCw className={`w-3 h-3 ${tab.loading ? 'animate-spin' : ''}`} />
+              <span>{t('reconnectBtn')}</span>
+            </button>
+          )}
         </div>
       )}
 
