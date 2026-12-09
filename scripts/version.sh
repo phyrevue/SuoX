@@ -60,19 +60,30 @@ cmd_check() {
       errors.push(`frontend/package-lock.json packages[""].version is "${lock.packages?.[""]?.version}", expected "${expected}"`);
     }
 
-    const readme = fs.readFileSync(`${root}/README.md`, "utf8");
+    const readmeFiles = ["README.md"];
+    const i18nDir = `${root}/docs/i18n`;
+    if (fs.existsSync(i18nDir)) {
+      for (const name of fs.readdirSync(i18nDir).sort()) {
+        if (/^README\..+\.md$/.test(name)) {
+          readmeFiles.push(`docs/i18n/${name}`);
+        }
+      }
+    }
     const tarRef = `SuoX-${expected}-linux-amd64.tar.gz`;
     const dirRef = `cd SuoX-${expected}-linux-amd64`;
-    if (!readme.includes(tarRef)) {
-      errors.push(`README.md is missing "${tarRef}"`);
-    }
-    if (!readme.includes(dirRef)) {
-      errors.push(`README.md is missing "${dirRef}"`);
-    }
-    const matches = readme.match(/SuoX-[0-9]+\.[0-9]+\.[0-9]+-linux-amd64/g) || [];
-    for (const m of matches) {
-      if (m !== `SuoX-${expected}-linux-amd64`) {
-        errors.push(`README.md contains mismatched version reference "${m}"`);
+    for (const rel of readmeFiles) {
+      const readme = fs.readFileSync(`${root}/${rel}`, "utf8");
+      if (!readme.includes(tarRef)) {
+        errors.push(`${rel} is missing "${tarRef}"`);
+      }
+      if (!readme.includes(dirRef)) {
+        errors.push(`${rel} is missing "${dirRef}"`);
+      }
+      const matches = readme.match(/SuoX-[0-9]+\.[0-9]+\.[0-9]+-linux-amd64/g) || [];
+      for (const m of matches) {
+        if (m !== `SuoX-${expected}-linux-amd64`) {
+          errors.push(`${rel} contains mismatched version reference "${m}"`);
+        }
       }
     }
 
@@ -137,10 +148,20 @@ cmd_set() {
     }
     fs.writeFileSync(lockPath, lockLines.join("\n"));
 
-    const readmePath = `${root}/README.md`;
-    const readme = fs.readFileSync(readmePath, "utf8");
-    const updatedReadme = readme.replace(/SuoX-[0-9]+\.[0-9]+\.[0-9]+-linux-amd64/g, `SuoX-${ver}-linux-amd64`);
-    fs.writeFileSync(readmePath, updatedReadme);
+    const readmeFiles = [`${root}/README.md`];
+    const i18nDir = `${root}/docs/i18n`;
+    if (fs.existsSync(i18nDir)) {
+      for (const name of fs.readdirSync(i18nDir).sort()) {
+        if (/^README\..+\.md$/.test(name)) {
+          readmeFiles.push(`${i18nDir}/${name}`);
+        }
+      }
+    }
+    for (const readmePath of readmeFiles) {
+      const readme = fs.readFileSync(readmePath, "utf8");
+      const updatedReadme = readme.replace(/SuoX-[0-9]+\.[0-9]+\.[0-9]+-linux-amd64/g, `SuoX-${ver}-linux-amd64`);
+      fs.writeFileSync(readmePath, updatedReadme);
+    }
   ' "$ROOT_DIR" "$new_ver"
 
   cmd_check

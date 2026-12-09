@@ -1,7 +1,7 @@
 import type { I18nKey } from './zh.ts';
 
 export const zhTW: Record<I18nKey, string> = {
-  appName: '雙梭（SuoX）',
+  appName: '雙梭',
   appTagline: '雙欄 SFTP / SSH 用戶端，支援跨服直傳與快照下載',
   siteManager: '站台管理員',
   quickConnect: '快速連線',

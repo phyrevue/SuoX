@@ -23,6 +23,7 @@ import {
   type FloatingRect,
   type ResizeEdge,
 } from '../utils/floatingWindow';
+import { applyLiveViewChunk, type LiveViewTextState } from '../utils/liveViewText';
 import { useI18n } from '../i18n';
 
 const INITIAL_WINDOW_BYTES = 128 * 1024;
@@ -99,9 +100,13 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = React.memo(({
   const [, setRect] = useState<FloatingRect>(rectRef.current);
   const [maximized, setMaximized] = useState(false);
 
-  const [content, setContent] = useState('');
+  const [liveState, setLiveState] = useState<LiveViewTextState>({
+    text: '',
+    pendingCR: false,
+    truncated: false,
+  });
+  const { text: content, truncated } = liveState;
   const [fileSize, setFileSize] = useState(entry.size);
-  const [truncated, setTruncated] = useState(false);
   const [binary, setBinary] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -157,22 +162,13 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = React.memo(({
       setError('');
       setBinary(chunk.binary);
       if (chunk.binary) {
-        setContent('');
+        setLiveState({ text: '', pendingCR: false, truncated: false });
         return;
       }
-      if (chunk.reset) {
-        setTruncated(chunk.truncated);
-        setContent(chunk.content);
-      } else if (chunk.content.length > 0) {
-        setContent((prev) => {
-          const next = prev + chunk.content;
-          if (next.length > MAX_BUFFER_CHARS) {
-            setTruncated(true);
-            const cut = next.indexOf('\n', next.length - MAX_BUFFER_CHARS);
-            return cut >= 0 ? next.slice(cut + 1) : next.slice(next.length - MAX_BUFFER_CHARS);
-          }
-          return next;
-        });
+      if (chunk.reset || chunk.content.length > 0) {
+        setLiveState((prev) =>
+          applyLiveViewChunk(prev, chunk.content, chunk.reset, chunk.truncated, MAX_BUFFER_CHARS),
+        );
       }
     } catch (err) {
       setError(t('liveViewError', { err: String(err) }));

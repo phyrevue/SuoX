@@ -177,3 +177,45 @@ func TestReadFileTailIncrementalAppendTruncateAndBinary(t *testing.T) {
 		t.Fatalf("expected binary flag, got %+v", binChunk)
 	}
 }
+
+func TestReadFileTailCRAlignmentAndBoundarySplit(t *testing.T) {
+	a := newTestApp()
+	dir := t.TempDir()
+
+	// Large CR-only (tqdm-style) file aligns truncated tail window cleanly after a CR.
+	crPath := filepath.Join(dir, "tqdm.log")
+	var b strings.Builder
+	for i := 0; i < 40; i++ {
+		b.WriteString("0%|          | 0/151 [00:00<?, ?it/s]\r")
+	}
+	if err := os.WriteFile(crPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := a.ReadFileTail("local", crPath, -1, 256)
+	if err != nil {
+		t.Fatalf("CR tail ReadFileTail: %v", err)
+	}
+	if !tail.Truncated || !strings.HasPrefix(tail.Content, "0%|") {
+		t.Fatalf("expected CR-aligned tail starting with full progress record, got truncated=%v content=%q", tail.Truncated, tail.Content)
+	}
+
+	// Capped incremental read that would end right on '\r' before '\n' steps back by 1 byte.
+	crlfPath := filepath.Join(dir, "win.log")
+	if err := os.WriteFile(crlfPath, []byte("abcd\r\nefgh\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	part1, err := a.ReadFileTail("local", crlfPath, 0, 5)
+	if err != nil {
+		t.Fatalf("CRLF part1 ReadFileTail: %v", err)
+	}
+	if part1.Content != "abcd" || part1.Offset != 4 {
+		t.Fatalf("expected step-back before CRLF, got %+v", part1)
+	}
+	part2, err := a.ReadFileTail("local", crlfPath, part1.Offset, 64)
+	if err != nil {
+		t.Fatalf("CRLF part2 ReadFileTail: %v", err)
+	}
+	if part2.Content != "\r\nefgh\r\n" || part2.Offset != 12 {
+		t.Fatalf("unexpected CRLF part2: %+v", part2)
+	}
+}

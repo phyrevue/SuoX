@@ -105,6 +105,7 @@ func (a *App) handleSiteReconnected(siteID string) {
 func (a *App) domReady(ctx context.Context) {
 	a.ctx = ctx
 	clearWindowMaxSizeConstraint(windowMinWidth, windowMinHeight)
+	configureWebKitRendering()
 }
 
 func (a *App) shutdown(ctx context.Context) {

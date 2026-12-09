@@ -20,6 +20,7 @@ import {
   moveFloatingRect,
   resizeFloatingRect,
 } from '../src/utils/floatingWindow.ts';
+import { applyLiveViewChunk } from '../src/utils/liveViewText.ts';
 
 test('late directory success or error cannot displace newer navigation', async () => {
   const requests = createLatestRequests();
@@ -117,11 +118,13 @@ test('hasFileExtension detects extensionless files and dotfiles accurately', () 
 });
 
 test('i18n dictionaries cover all locales with matching keys and placeholders', () => {
-  const expectedLocales = ['zh', 'zh-TW', 'en', 'ja', 'fr', 'es'];
+  const expectedLocales = ['zh', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'ru', 'it', 'vi'];
   assert.deepEqual(
     LOCALE_OPTIONS.map((opt) => opt.code),
     expectedLocales,
   );
+  assert.equal(dictionaries.zh.appName, '双梭');
+  assert.equal(dictionaries['zh-TW'].appName, '雙梭');
   const baseKeys = Object.keys(dictionaries.zh);
   assert.ok(baseKeys.length > 200);
   const extractPlaceholders = (text) => [...new Set(text.match(/\{[a-zA-Z0-9_]+\}/g) || [])].sort();
@@ -149,12 +152,18 @@ test('detectLocale maps browser languages to supported SuoX locales', () => {
   assert.equal(detectLocale('zh-HK'), 'zh-TW');
   assert.equal(detectLocale('zh-Hant'), 'zh-TW');
   assert.equal(detectLocale('ja-JP'), 'ja');
+  assert.equal(detectLocale('ko-KR'), 'ko');
   assert.equal(detectLocale('fr-FR'), 'fr');
+  assert.equal(detectLocale('de-DE'), 'de');
   assert.equal(detectLocale('es-ES'), 'es');
   assert.equal(detectLocale('es-MX'), 'es');
+  assert.equal(detectLocale('pt-BR'), 'pt');
+  assert.equal(detectLocale('ru-RU'), 'ru');
+  assert.equal(detectLocale('it-IT'), 'it');
+  assert.equal(detectLocale('vi-VN'), 'vi');
   assert.equal(detectLocale('en-US'), 'en');
-  assert.equal(detectLocale('de-DE'), 'en');
-  assert.equal(isLocale('de'), false);
+  assert.equal(detectLocale('nl-NL'), 'en');
+  assert.equal(isLocale('nl'), false);
 });
 
 test('floating window move and resize stay clamped within viewport and minimum bounds', () => {
@@ -175,4 +184,25 @@ test('floating window move and resize stay clamped within viewport and minimum b
   assert.equal(grewNW.y + grewNW.h, start.y + start.h);
   assert.equal(grewNW.w, start.w + 100);
   assert.equal(grewNW.h, start.h + 80);
+});
+
+test('live view normalizes standalone CR and split CRLF chunks like local editors', () => {
+  let state = { text: '', pendingCR: false, truncated: false };
+
+  // Bare CR (e.g. tqdm progress bars) breaks into separate lines.
+  state = applyLiveViewChunk(state, '0%| | 0/151\r1%| | 1/151\r2%| | 2/151', true, false, 1024);
+  assert.equal(state.text, '0%| | 0/151\n1%| | 1/151\n2%| | 2/151');
+  assert.equal(state.pendingCR, false);
+
+  // Split CRLF across consecutive polls does not create a double newline.
+  state = applyLiveViewChunk(state, '\r\nlineA\r', false, false, 1024);
+  assert.equal(state.pendingCR, true);
+  state = applyLiveViewChunk(state, '\nlineB\r\n', false, false, 1024);
+  assert.equal(state.pendingCR, false);
+  assert.equal(state.text, '0%| | 0/151\n1%| | 1/151\n2%| | 2/151\nlineA\nlineB\n');
+
+  // Truncation cuts cleanly on normalized line boundaries.
+  const trimmed = applyLiveViewChunk(state, 'lineC\rlineD', false, false, 16);
+  assert.equal(trimmed.truncated, true);
+  assert.equal(trimmed.text, 'lineC\nlineD');
 });

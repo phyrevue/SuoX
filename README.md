@@ -1,57 +1,55 @@
-# 双梭（SuoX）
+# SuoX
 
-双梭是一款双栏 SFTP/SSH 桌面客户端。两栏可分别打开本地目录或远程站点。在站点允许且网络可达时，文件可以直接在两台服务器之间传输。
+**English** · [简体中文](docs/i18n/README.zh-CN.md) · [繁體中文](docs/i18n/README.zh-TW.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [Français](docs/i18n/README.fr.md) · [Deutsch](docs/i18n/README.de.md) · [Español](docs/i18n/README.es.md) · [Português](docs/i18n/README.pt.md) · [Русский](docs/i18n/README.ru.md) · [Italiano](docs/i18n/README.it.md) · [Tiếng Việt](docs/i18n/README.vi.md)
 
-- 双栏、多标签页，支持本地和远程文件管理、目录对比、远程文件编辑。
-- 支持密码、SSH 私钥和 SSH Agent，支持从 `~/.ssh/config` 导入站点。
-- 支持传输队列、暂停和断点续传。跨服直传不可用时，自动回退到经本机流式中转。
+SuoX is a dual-pane SFTP/SSH desktop client. Each pane can open a local directory or a remote site independently. When site policies allow and the servers can reach each other, files can transfer directly server-to-server.
 
-## 在 Linux 上运行
+- Dual-pane, multi-tab workspace with local and remote file management, directory comparison, live log viewing, and remote file editing.
+- Supports passwords, SSH private keys, SSH Agent, and importing sites from `~/.ssh/config`.
+- Transfer queue with pause and checkpoint resume. Automatically falls back to local streaming relay when direct server-to-server transfer is unavailable.
 
-从 [GitHub Releases](https://github.com/phyrevue/SuoX/releases) 下载对应的 Linux 压缩包。`linux-amd64` 适用于 x86-64，运行时需要 glibc 2.34 或以上、GTK 3 和 WebKitGTK 4.1。库的包名可查询 [Wails 的 Linux 依赖说明](https://v2.wails.io/docs/guides/linux-distro-support/)。
+## Running on Linux
+
+Download the matching Linux tarball from [GitHub Releases](https://github.com/phyrevue/SuoX/releases). `linux-amd64` targets x86-64 and requires glibc 2.34+, GTK 3, and WebKitGTK 4.1 at runtime. Package names by distro are listed in the [Wails Linux dependencies guide](https://v2.wails.io/docs/guides/linux-distro-support/).
 
 ```sh
-tar -xzf SuoX-0.1.10-linux-amd64.tar.gz
-cd SuoX-0.1.10-linux-amd64
+tar -xzf SuoX-0.1.11-linux-amd64.tar.gz
+cd SuoX-0.1.11-linux-amd64
 ./suox
 ```
 
-从 TUU-SFTP 升级时，SuoX 继续使用 `${XDG_CONFIG_HOME:-$HOME/.config}/tuu-sftp` 和原有的系统钥匙环条目，已有站点、密码和传输记录可直接沿用。
+When upgrading from TUU-SFTP, SuoX continues using `${XDG_CONFIG_HOME:-$HOME/.config}/tuu-sftp` and existing system keyring entries, keeping all saved sites, passwords, and transfer records intact.
 
-### 应用内更新
+### In-App Updates
 
-打开「设置 → 软件更新 → 检查更新」，查询 GitHub 上最新的正式版。如果当前 Linux 安装可写且发布页有对应架构的运行包，可点击「下载并安装」。SuoX 会比对 `SHA256SUMS`，校验通过后替换当前程序，下次启动时生效。对于系统管理的安装，可打开 GitHub 发布页手动更新。
+Open **Preferences → Updates → Check for Updates** to query the latest stable release on GitHub. If your Linux installation is writable and a matching architecture tarball is published, click **Download and Install**. SuoX verifies `SHA256SUMS` before atomically replacing the executable for the next launch. For system-managed installations, open the GitHub Releases page to update manually.
 
-要供应用内更新使用，正式版标签需为 `vX.Y.Z`，并与 `wails.json` 的 `productVersion` 一致。发布页应附上 `SuoX-X.Y.Z-linux-amd64.tar.gz`（其他架构使用对应后缀）和 `SHA256SUMS`。压缩包内的可执行文件路径为 `SuoX-X.Y.Z-linux-amd64/suox`，校验文件中需要包含该压缩包的 SHA-256。
+For in-app updates, release tags must be `vX.Y.Z` matching `productVersion` in `wails.json`, and release assets must include `SuoX-X.Y.Z-linux-amd64.tar.gz` (or matching architecture suffix) and `SHA256SUMS`. The archive must contain `SuoX-X.Y.Z-linux-amd64/suox` and its SHA-256 must appear in `SHA256SUMS`.
 
-## 启用跨服直传
+## Enabling Direct Server-to-Server Transfers
 
-跨服直传需要两端提供可用的 SSH 命令执行环境和 `rsync`。在站点管理器中，默认关闭临时公钥和密码直传授权。
+Direct S2S transfers require SSH command execution and `rsync` on both ends. Ephemeral-key and password-based S2S authorizations are disabled by default in Site Manager.
 
-- 临时公钥方式通过「允许作为跨服直传临时公钥目标」授权该站点接收一次性公钥。
-- 密码方式需要在接收 SSH 登录的站点保存密码，并在该站点的「密码跨服直传的发起站点」中选择获准发起连接的站点。发起端会短暂收到目标站点的密码，因此只应选择受信任的站点。
+- **Ephemeral key**: Enable **Allow as S2S ephemeral-key target** on the destination site to temporarily authorize a one-time command-restricted Ed25519 key.
+- **Password**: Save the password on the receiving site and select a trusted initiating site under **Initiating site for password-based direct transfers**. The initiator briefly receives the target account's password, so only authorize sites you trust.
 
-直传会严格验证 SSH 主机密钥。`rsync` 直传的普通复制使用 `rsync` 自带的传输校验，移动任务保留全量 SHA-256 校验后再处理源文件。
+Host keys are strictly verified. Ordinary `rsync` copies use rsync's built-in transfer verification, while move tasks enforce full SHA-256 verification before touching the source.
 
-「偏好设置 → 跨服务器直传」可以控制新任务是否尝试直传。大小门槛按入队时的单个文件计算，可用于同一目录中的不同文件。只有严格大于门槛的文件尝试直传，其余文件经本机中转。设为 `0` 时不限大小，仍须满足站点授权和连通性条件。
+Under **Preferences → Transfers → Direct Server-to-Server Transfers**, you can configure whether new tasks attempt direct transfers and set a minimum file size threshold (MiB). Files strictly larger than the threshold try S2S; smaller files use the local relay. Setting `0` allows any size.
 
-## 同站点复制
+## Same-Site Copy
 
-在文件栏右键「复制」或按 `Ctrl+C`，然后在同一站点打开目标目录，右键「粘贴」或按 `Ctrl+V`，也可右键目标文件夹后选择「粘贴到此文件夹」。支持多选、嵌套目录和空目录。服务器支持 SSH 命令执行和 SHA-256 校验时，SuoX 会优先在服务端复制并验证，失败时改用 SFTP。
+Right-click **Copy** (or press `Ctrl+C`) in a file pane, navigate to the destination folder on the same site, and right-click **Paste** (`Ctrl+V`) or **Paste into This Folder**. Supports multi-select, nested directories, and empty directories. When the remote server supports SSH execution and SHA-256, SuoX copies and verifies server-side first, falling back to SFTP if needed.
 
-## 下载当前快照
+## Snapshot Downloads
 
-「偏好设置 → 下载时使用快照」默认开启，适用于从远程复制到本地的拖拽、复制到对侧栏、F5 和目录对比中的下载。文件夹内的文件分别捕获，普通下载使用当前的冲突策略。关闭开关后，新建下载恢复普通复制。
+**Preferences → Transfers → Use snapshots for downloads** is enabled by default for remote-to-local drag-and-drop, copy to opposite pane, `F5`, and directory compare downloads. Files inside folders are captured individually using the active conflict policy.
 
-右键「下载当前快照」可单独发起一次快照下载，同名目标会自动改名。若对侧显示本地目录，文件会下载到该目录，否则会提示选择目录。打开文件栏的「多选」可以逐项勾选，或用表头复选框全选当前列表。
+Right-click **Download Current Snapshot** to trigger a one-off snapshot download with automatic renaming on collision. Each snapshot bounds reads to the file length at open time and verifies the captured range with SHA-256—ideal for growing logs or atomically replaced JSON files.
 
-快照以打开文件时的长度为界，适用于不断追加的 CSV 和通过原子替换更新的 JSON。SuoX 会核对所捕获范围的 SHA-256；如果范围内的数据在读取期间被截断或改写，任务会失败，可以点击继续重新捕获。快照保留捕获时的原始字节，普通复制和移动仍使用各自的完整性校验规则。
+## Building from Source
 
-## 从源码构建
-
-需要 Go 1.26 或以上、Node.js 22 或以上、npm、C 编译器、`pkg-config`，以及 GTK 3 和 WebKitGTK 4.1 开发库。例如在提供 WebKitGTK 4.1 的 Debian 或 Ubuntu 版本上，可安装 `build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`。
-
-在源码根目录执行：
+Requires Go 1.26+, Node.js 22+, npm, a C compiler, `pkg-config`, and GTK 3 + WebKitGTK 4.1 development libraries (e.g. `build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev` on Debian/Ubuntu).
 
 ```sh
 npm --prefix frontend ci
@@ -60,15 +58,15 @@ go build -trimpath -tags 'desktop,production,webkit2_41' -o build/bin/suox .
 ./build/bin/suox
 ```
 
-构建完前端后可运行测试：
+Run tests after building the frontend:
 
 ```sh
 npm --prefix frontend test
 go test -tags webkit2_41 ./...
 ```
 
-跨服直传的本地集成测试需要 `sshd`、`sftp-server` 和 `rsync`。
+Local S2S integration tests require `sshd`, `sftp-server`, and `rsync`.
 
-## 许可证
+## License
 
-本项目采用 [MIT 许可证](LICENSE)。
+Licensed under the [MIT License](LICENSE).

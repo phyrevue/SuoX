@@ -85,20 +85,30 @@ func (a *App) ReadFileTail(endpointID, filePath string, fromOffset int64, maxByt
 		}
 		nextOffset := start + int64(len(data))
 
-		// When a capped incremental read ends mid-UTF-8 rune, step back up to 3 bytes
-		// so the next poll resumes cleanly on a character boundary.
+		// When a capped incremental read ends mid-UTF-8 rune or on a bare '\r' that
+		// may precede '\n', step back so the next poll resumes on a clean boundary.
 		if int64(len(data)) == maxBytes && nextOffset < st.Size {
 			trim := trailingIncompleteUTF8Bytes(data)
 			if trim > 0 {
 				data = data[:len(data)-trim]
 				nextOffset -= int64(trim)
+			} else if len(data) > 1 && data[len(data)-1] == '\r' {
+				data = data[:len(data)-1]
+				nextOffset--
 			}
 		}
 
-		// If initial tail load landed mid-line/mid-rune, align to the next newline when nearby.
+		// If initial tail load landed mid-line/mid-rune, align to the next line break
+		// (LF, CRLF, or standalone CR as emitted by tqdm progress logs) when nearby.
 		if truncated && len(data) > 0 {
-			if idx := bytes.IndexByte(data, '\n'); idx >= 0 && idx < 512 && idx+1 < len(data) {
-				data = data[idx+1:]
+			if idx := bytes.IndexAny(data, "\r\n"); idx >= 0 && idx < 512 {
+				skip := idx + 1
+				if data[idx] == '\r' && skip < len(data) && data[skip] == '\n' {
+					skip++
+				}
+				if skip < len(data) {
+					data = data[skip:]
+				}
 			} else {
 				for len(data) > 0 && (data[0]&0xC0) == 0x80 {
 					data = data[1:]

@@ -22,7 +22,7 @@ func main() {
 	app := NewApp()
 
 	err := wails.Run(&options.App{
-		Title:            "双梭（SuoX）",
+		Title:            "双梭",
 		Width:            1360,
 		Height:           860,
 		MinWidth:         windowMinWidth,

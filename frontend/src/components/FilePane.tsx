@@ -300,8 +300,10 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
 
   useEffect(() => {
     if (active && focusFilterSignal > 0) {
-      filterInputRef.current?.focus();
-      filterInputRef.current?.select();
+      const el = filterInputRef.current;
+      if (!el) return;
+      el.focus();
+      if (el.value) el.select();
     }
   }, [focusFilterSignal, active]);
 
@@ -620,7 +622,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
       style={{ borderColor: active ? 'var(--accent-border)' : 'var(--border-subtle)' }}
     >
       {/* Multi-Tab Bar */}
-      <div className="h-8 flex items-end gap-1 px-1.5 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] overflow-x-auto shrink-0 select-none">
+      <div className="h-8 flex items-end gap-1 px-1.5 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:h-1 shrink-0 select-none">
         {tabs.map((item) => {
           const isCur = item.id === tab.id;
           const remote = item.endpointId !== 'local';
@@ -628,9 +630,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
             <div
               key={item.id}
               onClick={() => handlers.onSelectTab(item.id)}
-              className={`group flex items-center gap-1.5 px-2.5 h-7 text-xs rounded-t-md cursor-pointer border-t border-x max-w-[180px] transition-colors ${
+              className={`group flex items-center gap-1.5 px-2.5 h-7 text-xs leading-none rounded-t-md cursor-pointer border-t border-x max-w-[180px] shrink-0 transition-colors ${
                 isCur
-                  ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-strong)] -mb-px font-medium'
+                  ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-strong)] font-medium'
                   : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
@@ -656,7 +658,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           );
         })}
 
-        <div className="flex items-center gap-0.5 ml-0.5 pb-1 shrink-0">
+        <div className="h-7 flex items-center gap-0.5 ml-0.5 shrink-0">
           <button
             onClick={handlers.onNewLocalTab}
             className="h-6 w-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
@@ -666,11 +668,11 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           </button>
           <button
             onClick={handlers.onOpenConnectMenu}
-            className="h-6 px-2 rounded text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 transition-colors flex items-center gap-1"
+            className="h-6 px-2 rounded text-xs leading-none font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 transition-colors flex items-center gap-1.5"
             title={t('connectSiteTip')}
           >
-            <Server className="w-3 h-3" />
-            {t('connectBtn')}
+            <Server className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('connectBtn')}</span>
           </button>
         </div>
       </div>

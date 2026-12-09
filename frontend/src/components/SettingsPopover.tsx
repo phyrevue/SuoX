@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
   Download,
   ExternalLink,
   FileCode2,
@@ -245,7 +246,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ backgroundColor: 'var(--bg-overlay)' }}
       onClick={onClose}
     >
@@ -377,33 +378,32 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   </div>
                 </section>
 
-                {/* Language 3x2 Grid */}
-                <section className="space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    <Languages className="w-3.5 h-3.5" />
-                    <span>{t('settingsLanguage')}</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {LOCALE_OPTIONS.map(({ code, label, htmlLang }) => {
-                      const selected = locale === code;
-                      return (
-                        <button
-                          key={code}
-                          type="button"
-                          onClick={() => onChangeLocale(code)}
-                          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-left transition-all ${
-                            selected
-                              ? 'border-blue-500 bg-blue-500/10 text-[var(--text-primary)] font-medium ring-1 ring-blue-500/25'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]'
-                          }`}
-                        >
-                          <span className="text-[12px] truncate">{label}</span>
-                          <span className="text-[9px] font-mono uppercase text-[var(--text-muted)] shrink-0">
-                            {htmlLang}
-                          </span>
-                        </button>
-                      );
-                    })}
+                {/* Language Dropdown */}
+                <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <label
+                      htmlFor="suox-settings-language"
+                      className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]"
+                    >
+                      <Languages className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                      <span>{t('settingsLanguage')}</span>
+                    </label>
+                    <div className="relative w-56">
+                      <select
+                        id="suox-settings-language"
+                        value={locale}
+                        onChange={(e) => onChangeLocale(e.target.value as Locale)}
+                        aria-label={t('settingsLanguage')}
+                        className="w-full h-8 pl-3 pr-8 rounded-lg bg-[var(--bg-input)] border border-[var(--border-strong)] text-[12px] text-[var(--text-primary)] appearance-none cursor-pointer focus:outline-none focus:border-blue-500 transition-colors"
+                      >
+                        {LOCALE_OPTIONS.map(({ code, label, htmlLang }) => (
+                          <option key={code} value={code}>
+                            {label} ({htmlLang})
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
                   </div>
                 </section>
 

@@ -25,7 +25,8 @@ export const InputDialog: React.FC<{
     const el = inputRef.current;
     if (!el) return;
     el.focus();
-    if (selectStem && initialValue) {
+    if (!initialValue) return;
+    if (selectStem) {
       const dot = initialValue.lastIndexOf('.');
       if (dot > 0) {
         el.setSelectionRange(0, dot);
@@ -58,10 +59,12 @@ export const InputDialog: React.FC<{
         </div>
         <input
           ref={inputRef}
+          type="text"
+          autoFocus
           value={val}
           onChange={(e) => setVal(e.target.value)}
           placeholder={placeholder}
-          className="w-full px-3 py-1.5 text-xs font-mono rounded bg-[var(--bg-input)] border border-[var(--border-strong)] focus:outline-none focus:border-blue-500"
+          className="w-full h-8 px-3 text-xs font-mono rounded bg-[var(--bg-input)] border border-[var(--border-strong)] text-[var(--text-primary)] focus:outline-none focus:border-blue-500"
         />
         <div className="flex justify-end gap-2">
           <button

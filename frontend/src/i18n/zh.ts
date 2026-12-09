@@ -1,6 +1,6 @@
 export const zh = {
   // Top bar
-  appName: '双梭（SuoX）',
+  appName: '双梭',
   appTagline: '双栏 SFTP / SSH 客户端，支持跨服直传与快照下载',
   siteManager: '站点管理器',
   quickConnect: '快速连接',
