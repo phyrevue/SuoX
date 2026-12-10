@@ -324,6 +324,8 @@ export const vi: Record<I18nKey, string> = {
   toastDeleting: 'Đang xóa {name}...',
   toastDeletingMulti: 'Đang xóa {count} mục...',
   toastDeleteFailed: 'Xóa {name} thất bại: {err}',
+  toastEditDownloading: 'Đang tải {name} để mở...',
+  toastEditDownloadingProgress: 'Đang tải {name} ({pct}% · {done} / {total})...',
   toastEditOpenedLocal: 'Đã mở {name} trong trình soạn thảo cục bộ',
   toastEditOpenedRemote: 'Đã tải {name}; thay đổi sẽ tự động tải lên khi lưu',
   toastEditFailed: 'Không thể mở trình soạn thảo: {err}',

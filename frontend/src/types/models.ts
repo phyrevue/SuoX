@@ -206,8 +206,10 @@ export interface EditEvent {
   endpointId: string;
   remotePath: string;
   localPath: string;
-  status: 'opened' | 'syncing' | 'synced' | 'error' | 'closed';
+  status: 'downloading' | 'opened' | 'syncing' | 'synced' | 'error' | 'closed';
   message?: string;
+  downloadedBytes?: number;
+  totalBytes?: number;
   updatedAt: number;
 }
 

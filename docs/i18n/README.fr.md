@@ -19,8 +19,8 @@ SuoX est un client de bureau SFTP/SSH à double panneau. Chaque panneau peut ouv
 Téléchargez l'archive Linux correspondante sur [GitHub Releases](https://github.com/phyrevue/SuoX/releases). `linux-amd64` cible x86-64 et nécessite glibc 2.34+, GTK 3 et WebKitGTK 4.1 (voir le [guide des dépendances Linux Wails](https://v2.wails.io/docs/guides/linux-distro-support/)).
 
 ```sh
-tar -xzf SuoX-0.1.11-linux-amd64.tar.gz
-cd SuoX-0.1.11-linux-amd64
+tar -xzf SuoX-0.1.12-linux-amd64.tar.gz
+cd SuoX-0.1.12-linux-amd64
 ./suox
 ```
 

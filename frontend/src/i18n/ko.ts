@@ -324,6 +324,8 @@ export const ko: Record<I18nKey, string> = {
   toastDeleting: '{name} 삭제 중...',
   toastDeletingMulti: '{count}개 항목 삭제 중...',
   toastDeleteFailed: '{name} 삭제 실패: {err}',
+  toastEditDownloading: '{name} 다운로드 중...',
+  toastEditDownloadingProgress: '{name} 다운로드 중 ({pct}% · {done} / {total})...',
   toastEditOpenedLocal: '로컬 편집기에서 {name} 열림',
   toastEditOpenedRemote: '{name} 다운로드 완료; 저장 시 변경 사항이 자동 업로드됩니다',
   toastEditFailed: '편집기 열기 실패: {err}',

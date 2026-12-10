@@ -19,8 +19,8 @@ SuoX は 2 ペイン構成の SFTP/SSH デスクトップクライアントで�
 [GitHub Releases](https://github.com/phyrevue/SuoX/releases) から該当アーキテクチャのアーカイブをダウンロードしてください。`linux-amd64` は x86-64 向けで、実行時に glibc 2.34+、GTK 3、WebKitGTK 4.1 が必要です（ディストリビューション別パッケージ名は [Wails Linux 依存関係ガイド](https://v2.wails.io/docs/guides/linux-distro-support/) を参照）。
 
 ```sh
-tar -xzf SuoX-0.1.11-linux-amd64.tar.gz
-cd SuoX-0.1.11-linux-amd64
+tar -xzf SuoX-0.1.12-linux-amd64.tar.gz
+cd SuoX-0.1.12-linux-amd64
 ./suox
 ```
 

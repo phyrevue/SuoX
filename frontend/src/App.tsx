@@ -51,7 +51,7 @@ import {
   InputDialog,
   VaultUnlockModal,
 } from './components/Dialogs';
-import { getVisibleSortedEntries, hasFileExtension, isSingleName, joinPath, parentDir } from './utils/format';
+import { formatBytes, getVisibleSortedEntries, hasFileExtension, isSingleName, joinPath, parentDir } from './utils/format';
 import { loadColumnConfig, saveColumnConfig } from './utils/columns';
 import { createLatestRequests } from './utils/latestRequest';
 import { useI18n } from './i18n';
@@ -158,6 +158,7 @@ export const App: React.FC = () => {
   const [predictedDrop, setPredictedDrop] = useState<{ side: 'left' | 'right'; route: RouteMode } | null>(null);
   const [toast, setToast] = useState<string>('');
   const deletingPathsRef = useRef<Set<string>>(new Set());
+  const openingEditKeysRef = useRef<Set<string>>(new Set());
   const [focusPathSignal, setFocusPathSignal] = useState(0);
   const [focusFilterSignal, setFocusFilterSignal] = useState(0);
 
@@ -456,6 +457,22 @@ export const App: React.FC = () => {
     });
 
     const unsubEdit = api.onEditEvent((ev) => {
+      if (ev.status === 'downloading') {
+        const name = ev.remotePath.split('/').filter(Boolean).pop() || ev.remotePath;
+        const done = ev.downloadedBytes ?? 0;
+        const total = ev.totalBytes ?? 0;
+        const msg =
+          total > 0
+            ? uiRef.current.t('toastEditDownloadingProgress', {
+                name,
+                pct: Math.min(100, Math.round((done / total) * 100)),
+                done: formatBytes(done),
+                total: formatBytes(total),
+              })
+            : uiRef.current.t('toastEditDownloading', { name });
+        showToast(msg, 0);
+        return;
+      }
       if (ev.message) {
         showToast(ev.message);
       }
@@ -659,16 +676,30 @@ export const App: React.FC = () => {
     async (tab: PaneTab, entry: Entry, command: string) => {
       if (entry.isDir) return;
       const translate = uiRef.current.t;
+      const isRemote = tab.endpointId !== 'local';
+      const editKey = `${tab.endpointId}\0${entry.path}`;
+      if (isRemote) {
+        if (openingEditKeysRef.current.has(editKey)) {
+          showToast(translate('toastEditDownloading', { name: entry.name }), 0);
+          return;
+        }
+        openingEditKeysRef.current.add(editKey);
+        showToast(translate('toastEditDownloading', { name: entry.name }), 0);
+      }
       try {
         await api.openRemoteEdit(tab.endpointId, entry.path, command);
         await refreshEditSessions();
         showToast(
-          tab.endpointId === 'local'
-            ? translate('toastEditOpenedLocal', { name: entry.name })
-            : translate('toastEditOpenedRemote', { name: entry.name }),
+          isRemote
+            ? translate('toastEditOpenedRemote', { name: entry.name })
+            : translate('toastEditOpenedLocal', { name: entry.name }),
         );
       } catch (err) {
         showToast(translate('toastEditFailed', { err: String(err) }));
+      } finally {
+        if (isRemote) {
+          openingEditKeysRef.current.delete(editKey);
+        }
       }
     },
     [refreshEditSessions, showToast],

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -436,5 +437,77 @@ syncedOK:
 	}
 	if !bytes.Equal(gotLocal2, localUnsynced) {
 		t.Fatalf("unsynced local edit was overwritten: got %q, want %q", gotLocal2, localUnsynced)
+	}
+}
+
+type maxBufReader struct {
+	io.ReadCloser
+	maxBuf *atomic.Int64
+}
+
+func (r *maxBufReader) Read(p []byte) (int, error) {
+	if int64(len(p)) > r.maxBuf.Load() {
+		r.maxBuf.Store(int64(len(p)))
+	}
+	return r.ReadCloser.Read(p)
+}
+
+type maxBufReadFS struct {
+	vfs.FileSystem
+	maxBuf atomic.Int64
+}
+
+func (f *maxBufReadFS) OpenRead(ctx context.Context, p string, offset int64) (io.ReadCloser, error) {
+	rc, err := f.FileSystem.OpenRead(ctx, p, offset)
+	if err != nil {
+		return nil, err
+	}
+	return &maxBufReader{ReadCloser: rc, maxBuf: &f.maxBuf}, nil
+}
+
+func TestOpenRemoteFileUsesLargeReadBufferAndEmitsProgress(t *testing.T) {
+	tmp := t.TempDir()
+	remotePath := filepath.Join(tmp, "md.out")
+	payload := bytes.Repeat([]byte("STEP 1000 E=-123.456\n"), 120000) // ~2.5 MiB
+	if err := os.WriteFile(remotePath, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bfs := &maxBufReadFS{FileSystem: vfs.NewLocalFS()}
+	var progressEvents []EditEvent
+	var evMu sync.Mutex
+	mgr := NewManager(filepath.Join(tmp, "cache"), func(string) (transfer.EndpointInfo, error) {
+		return transfer.EndpointInfo{FS: bfs}, nil
+	}, func(ev EditEvent) {
+		if ev.Status == "downloading" {
+			evMu.Lock()
+			progressEvents = append(progressEvents, ev)
+			evMu.Unlock()
+		}
+	})
+	mgr.PollInterval = time.Hour
+	mgr.LaunchFunc = nil
+	defer mgr.CloseAll()
+
+	sess, err := mgr.OpenRemoteFile(context.Background(), "sftp:r1", remotePath, "")
+	if err != nil {
+		t.Fatalf("OpenRemoteFile: %v", err)
+	}
+
+	if gotBuf := bfs.maxBuf.Load(); gotBuf < editDownloadBufSize {
+		t.Fatalf("expected read buffer >= %d bytes for SFTP pipelining, got %d", editDownloadBufSize, gotBuf)
+	}
+	evMu.Lock()
+	defer evMu.Unlock()
+	if len(progressEvents) == 0 {
+		t.Fatalf("expected downloading progress events, got 0")
+	}
+	last := progressEvents[len(progressEvents)-1]
+	if last.DownloadedBytes != int64(len(payload)) || last.TotalBytes != int64(len(payload)) {
+		t.Fatalf("unexpected final progress event: %+v", last)
+	}
+	got, err := os.ReadFile(sess.LocalPath)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("downloaded local file mismatch: err=%v len=%d want=%d", err, len(got), len(payload))
 	}
 }

@@ -324,6 +324,8 @@ export const zhTW: Record<I18nKey, string> = {
   toastDeleting: '正在刪除 {name}...',
   toastDeletingMulti: '正在刪除 {count} 個項目...',
   toastDeleteFailed: '刪除 {name} 失敗: {err}',
+  toastEditDownloading: '正在下載 {name} 以便開啟...',
+  toastEditDownloadingProgress: '正在下載 {name} ({pct}% · {done} / {total})...',
   toastEditOpenedLocal: '已以本機編輯器開啟 {name}',
   toastEditOpenedRemote: '已下載 {name} 並於本機編輯器開啟，儲存後自動安全回傳',
   toastEditFailed: '開啟編輯器失敗: {err}',

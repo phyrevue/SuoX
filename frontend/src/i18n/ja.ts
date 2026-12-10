@@ -324,6 +324,8 @@ export const ja: Record<I18nKey, string> = {
   toastDeleting: '{name} を削除しています...',
   toastDeletingMulti: '{count} 件の項目を削除しています...',
   toastDeleteFailed: '{name} の削除に失敗しました: {err}',
+  toastEditDownloading: '{name} をダウンロードしています...',
+  toastEditDownloadingProgress: '{name} をダウンロード中 ({pct}% · {done} / {total})...',
   toastEditOpenedLocal: '{name} をローカルエディタで開きました',
   toastEditOpenedRemote: '{name} をダウンロードしました。保存すると自動で安全にアップロードされます',
   toastEditFailed: 'エディタを開けませんでした: {err}',

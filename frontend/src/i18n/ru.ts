@@ -324,6 +324,8 @@ export const ru: Record<I18nKey, string> = {
   toastDeleting: 'Удаление {name}...',
   toastDeletingMulti: 'Удаление элементов: {count}...',
   toastDeleteFailed: 'Не удалось удалить {name}: {err}',
+  toastEditDownloading: 'Загрузка {name} для открытия...',
+  toastEditDownloadingProgress: 'Загрузка {name} ({pct}% · {done} / {total})...',
   toastEditOpenedLocal: '{name} открыт в локальном редакторе',
   toastEditOpenedRemote: '{name} загружен; изменения будут автоматически отправлены при сохранении',
   toastEditFailed: 'Не удалось открыть редактор: {err}',

@@ -324,6 +324,8 @@ export const es: Record<I18nKey, string> = {
   toastDeleting: 'Eliminando {name}...',
   toastDeletingMulti: 'Eliminando {count} elementos...',
   toastDeleteFailed: 'Error al eliminar {name}: {err}',
+  toastEditDownloading: 'Descargando {name} para abrir...',
+  toastEditDownloadingProgress: 'Descargando {name} ({pct}% · {done} / {total})...',
   toastEditOpenedLocal: '{name} abierto en el editor local',
   toastEditOpenedRemote: '{name} descargado; los cambios se subirán automáticamente al guardar',
   toastEditFailed: 'No se pudo abrir el editor: {err}',

@@ -324,6 +324,8 @@ export const en: Record<I18nKey, string> = {
   toastDeleting: 'Deleting {name}...',
   toastDeletingMulti: 'Deleting {count} items...',
   toastDeleteFailed: 'Delete {name} failed: {err}',
+  toastEditDownloading: 'Downloading {name} to open...',
+  toastEditDownloadingProgress: 'Downloading {name} ({pct}% · {done} / {total})...',
   toastEditOpenedLocal: 'Opened {name} in local editor',
   toastEditOpenedRemote: 'Downloaded {name}; changes will upload automatically on save',
   toastEditFailed: 'Failed to open editor: {err}',

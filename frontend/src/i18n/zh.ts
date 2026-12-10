@@ -333,6 +333,8 @@ export const zh = {
   toastDeleting: '正在删除 {name}...',
   toastDeletingMulti: '正在删除 {count} 个项目...',
   toastDeleteFailed: '删除 {name} 失败: {err}',
+  toastEditDownloading: '正在下载 {name} 以便打开...',
+  toastEditDownloadingProgress: '正在下载 {name} ({pct}% · {done} / {total})...',
   toastEditOpenedLocal: '已用本地编辑器打开 {name}',
   toastEditOpenedRemote: '已下载 {name} 并在本地编辑器打开，保存后自动安全回传',
   toastEditFailed: '打开编辑器失败: {err}',

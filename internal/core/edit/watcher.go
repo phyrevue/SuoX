@@ -25,13 +25,15 @@ import (
 )
 
 type EditEvent struct {
-	SessionID  string `json:"sessionId"`
-	EndpointID string `json:"endpointId"`
-	RemotePath string `json:"remotePath"`
-	LocalPath  string `json:"localPath"`
-	Status     string `json:"status"` // "opened", "syncing", "synced", "error", "closed"
-	Message    string `json:"message,omitempty"`
-	UpdatedAt  int64  `json:"updatedAt"`
+	SessionID       string `json:"sessionId"`
+	EndpointID      string `json:"endpointId"`
+	RemotePath      string `json:"remotePath"`
+	LocalPath       string `json:"localPath"`
+	Status          string `json:"status"` // "downloading", "opened", "syncing", "synced", "error", "closed"
+	Message         string `json:"message,omitempty"`
+	DownloadedBytes int64  `json:"downloadedBytes,omitempty"`
+	TotalBytes      int64  `json:"totalBytes,omitempty"`
+	UpdatedAt       int64  `json:"updatedAt"`
 }
 
 type SessionInfo struct {
@@ -53,6 +55,12 @@ const (
 	editAnchorWindow       int64 = 4096
 	// Guard against Linux coarse mtime granularity (~1-4ms) for rapid in-place writes.
 	localStatSettleWindow = 25 * time.Millisecond
+	// 2 MiB matches 64 * 32 KiB (MaxConcurrentRequestsPerFile * MaxPacket) so pkg/sftp
+	// uses its concurrent pipelined reader instead of single-packet 32 KiB io.Copy.
+	editDownloadBufSize int64 = 2 * 1024 * 1024
+	editMinCopyBufSize  int64 = 64 * 1024
+	editUploadBufSize   int   = 1024 * 1024
+	editProgressStep          = 200 * time.Millisecond
 )
 
 type localFileSig struct {
@@ -216,7 +224,7 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 	localPath := filepath.Join(tempDir, baseName)
 
 	// Download initial contents cleanly and keep the SHA-256 state for future incremental appends.
-	dl, err := downloadToLocal(ctx, ep.FS, remotePath, localPath)
+	dl, err := downloadToLocal(ctx, ep.FS, remotePath, localPath, st.Size, m.downloadProgressEmitter(sessionID, endpointID, remotePath, localPath, 0, st.Size))
 	if err != nil {
 		_ = os.RemoveAll(tempDir)
 		return SessionInfo{}, fmt.Errorf("download remote file for editing: %w", err)
@@ -459,7 +467,17 @@ func (m *Manager) refreshExistingSession(ctx context.Context, fs vfs.FileSystem,
 		localStat.Size() == sess.remoteSize &&
 		len(sess.hashState) > 0 {
 		if ok, err := verifyRemotePrefixAnchors(ctx, fs, remotePath, localPath, sess.remoteSize); err == nil && ok {
-			dl, err := appendRemoteDelta(ctx, fs, remotePath, localPath, sess.remoteSize, sess.hashState)
+			deltaTotal := remoteStat.Size - sess.remoteSize
+			dl, err := appendRemoteDelta(
+				ctx,
+				fs,
+				remotePath,
+				localPath,
+				sess.remoteSize,
+				sess.hashState,
+				deltaTotal,
+				m.downloadProgressEmitter(sess.info.ID, sess.info.EndpointID, remotePath, localPath, 0, deltaTotal),
+			)
 			if err == nil {
 				sess.lastHash = dl.hash
 				sess.hashState = dl.hashState
@@ -475,7 +493,14 @@ func (m *Manager) refreshExistingSession(ctx context.Context, fs vfs.FileSystem,
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
 		return err
 	}
-	dl, err := downloadToLocal(ctx, fs, remotePath, localPath)
+	dl, err := downloadToLocal(
+		ctx,
+		fs,
+		remotePath,
+		localPath,
+		remoteStat.Size,
+		m.downloadProgressEmitter(sess.info.ID, sess.info.EndpointID, remotePath, localPath, 0, remoteStat.Size),
+	)
 	if err != nil {
 		return err
 	}
@@ -569,7 +594,7 @@ func (m *Manager) syncBack(ctx context.Context, sess *activeSession, expectedHas
 		_ = w.Close()
 		return err
 	}
-	buf := make([]byte, 256*1024)
+	buf := make([]byte, editUploadBufSize)
 	var off int64
 	for {
 		n, rerr := localFile.Read(buf)
@@ -663,7 +688,73 @@ func marshalHashState(h hash.Hash) []byte {
 	return nil
 }
 
-func downloadToLocal(ctx context.Context, fs vfs.FileSystem, remotePath, localPath string) (downloadResult, error) {
+func (m *Manager) downloadProgressEmitter(sessionID, endpointID, remotePath, localPath string, baseOffset, total int64) func(int64) {
+	if m.onEvent == nil {
+		return nil
+	}
+	var lastEmit time.Time
+	return func(copied int64) {
+		now := time.Now()
+		if !lastEmit.IsZero() && now.Sub(lastEmit) < editProgressStep && (total <= 0 || baseOffset+copied < total) {
+			return
+		}
+		lastEmit = now
+		m.emit(EditEvent{
+			SessionID:       sessionID,
+			EndpointID:      endpointID,
+			RemotePath:      remotePath,
+			LocalPath:       localPath,
+			Status:          "downloading",
+			DownloadedBytes: baseOffset + copied,
+			TotalBytes:      total,
+		})
+	}
+}
+
+func editCopyBufLen(expectedBytes int64) int {
+	size := editDownloadBufSize
+	if expectedBytes > 0 && expectedBytes < size {
+		size = expectedBytes
+		if size < editMinCopyBufSize {
+			size = editMinCopyBufSize
+		}
+	}
+	return int(size)
+}
+
+func copyWithBufferAndProgress(ctx context.Context, dst io.Writer, src io.Reader, expectedBytes int64, onProgress func(int64)) (int64, error) {
+	buf := make([]byte, editCopyBufLen(expectedBytes))
+	var written int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			nw, werr := dst.Write(buf[:nr])
+			if nw > 0 {
+				written += int64(nw)
+			}
+			if werr != nil {
+				return written, werr
+			}
+			if nr != nw {
+				return written, io.ErrShortWrite
+			}
+			if onProgress != nil {
+				onProgress(written)
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return written, nil
+			}
+			return written, rerr
+		}
+	}
+}
+
+func downloadToLocal(ctx context.Context, fs vfs.FileSystem, remotePath, localPath string, expectedBytes int64, onProgress func(int64)) (downloadResult, error) {
 	rc, err := fs.OpenRead(ctx, remotePath, 0)
 	if err != nil {
 		return downloadResult{}, err
@@ -675,7 +766,7 @@ func downloadToLocal(ctx context.Context, fs vfs.FileSystem, remotePath, localPa
 		return downloadResult{}, err
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), rc)
+	n, err := copyWithBufferAndProgress(ctx, io.MultiWriter(f, h), rc, expectedBytes, onProgress)
 	if err != nil {
 		_ = f.Close()
 		return downloadResult{}, err
@@ -733,7 +824,7 @@ func verifyRemotePrefixAnchors(ctx context.Context, fs vfs.FileSystem, remotePat
 	return true, nil
 }
 
-func appendRemoteDelta(ctx context.Context, fs vfs.FileSystem, remotePath, localPath string, oldSize int64, prevHashState []byte) (downloadResult, error) {
+func appendRemoteDelta(ctx context.Context, fs vfs.FileSystem, remotePath, localPath string, oldSize int64, prevHashState []byte, expectedDelta int64, onProgress func(int64)) (downloadResult, error) {
 	h := sha256.New()
 	u, ok := h.(encoding.BinaryUnmarshaler)
 	if !ok {
@@ -757,7 +848,7 @@ func appendRemoteDelta(ctx context.Context, fs vfs.FileSystem, remotePath, local
 		_ = f.Close()
 		return downloadResult{}, err
 	}
-	n, err := io.Copy(io.MultiWriter(f, h), rc)
+	n, err := copyWithBufferAndProgress(ctx, io.MultiWriter(f, h), rc, expectedDelta, onProgress)
 	if err != nil {
 		_ = f.Truncate(oldSize)
 		_ = f.Close()

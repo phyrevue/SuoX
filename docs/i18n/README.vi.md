@@ -19,8 +19,8 @@ SuoX là ứng dụng SFTP/SSH hai khung dành cho máy tính. Mỗi khung có t
 Tải gói nén Linux tương ứng từ [GitHub Releases](https://github.com/phyrevue/SuoX/releases). Bản `linux-amd64` yêu cầu glibc 2.34+, GTK 3 và WebKitGTK 4.1 (xem [hướng dẫn thư viện Linux của Wails](https://v2.wails.io/docs/guides/linux-distro-support/)).
 
 ```sh
-tar -xzf SuoX-0.1.11-linux-amd64.tar.gz
-cd SuoX-0.1.11-linux-amd64
+tar -xzf SuoX-0.1.12-linux-amd64.tar.gz
+cd SuoX-0.1.12-linux-amd64
 ./suox
 ```
 

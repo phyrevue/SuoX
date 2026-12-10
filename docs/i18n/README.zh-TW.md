@@ -19,8 +19,8 @@
 從 [GitHub Releases](https://github.com/phyrevue/SuoX/releases) 下載對應架構的 Linux 壓縮包。`linux-amd64` 適用於 x86-64，執行時需要 glibc 2.34 以上、GTK 3 與 WebKitGTK 4.1。各發行版套件名稱可參考 [Wails 的 Linux 相依性說明](https://v2.wails.io/docs/guides/linux-distro-support/)。
 
 ```sh
-tar -xzf SuoX-0.1.11-linux-amd64.tar.gz
-cd SuoX-0.1.11-linux-amd64
+tar -xzf SuoX-0.1.12-linux-amd64.tar.gz
+cd SuoX-0.1.12-linux-amd64
 ./suox
 ```
 
