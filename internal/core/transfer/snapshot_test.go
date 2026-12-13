@@ -17,6 +17,7 @@ import (
 
 type snapshotTestFS struct {
 	*vfs.SftpFS
+	onOpen func(path string) error
 	onRead func() error
 }
 
@@ -39,6 +40,11 @@ func newSnapshotSFTP(t *testing.T) *snapshotTestFS {
 }
 
 func (s *snapshotTestFS) OpenSnapshot(ctx context.Context, path string) (vfs.SnapshotReader, os.FileInfo, error) {
+	if s.onOpen != nil {
+		if err := s.onOpen(path); err != nil {
+			return nil, nil, err
+		}
+	}
 	reader, info, err := s.SftpFS.OpenSnapshot(ctx, path)
 	if err != nil || s.onRead == nil {
 		return reader, info, err
@@ -180,7 +186,14 @@ func TestPreferredSnapshotDirectoryPreservesConflictPolicyAndTotals(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	remote.onRead = func() error { return os.WriteFile(sourceFile, []byte(newCSV), 0o600) }
+	// Grow b.csv after Enqueue's directory scan and right before b.csv is opened,
+	// deterministic under concurrent directory workers.
+	remote.onOpen = func(p string) error {
+		if p == sourceFile {
+			return os.WriteFile(sourceFile, []byte(newCSV), 0o600)
+		}
+		return nil
+	}
 	task, err := q.Enqueue(context.Background(), EnqueueRequest{
 		Kind: store.TaskCopy, SrcEndpoint: remote.ID(), DstEndpoint: local.ID(), SrcPath: src, DstDir: dst,
 		PreferSnapshotDownload: true, ConflictPolicy: store.ConflictOverwrite,
@@ -201,6 +214,7 @@ func TestPreferredSnapshotDirectoryPreservesConflictPolicyAndTotals(t *testing.T
 			t.Fatalf("snapshot %s = %q, %v; want %q", name, body, err, value)
 		}
 	}
+	remote.onOpen = nil
 	remote.onRead = func() error { return errors.New("non-snapshot tasks must not open a snapshot") }
 	for _, request := range []EnqueueRequest{
 		{Kind: store.TaskCopy, SrcEndpoint: remote.ID(), DstEndpoint: local.ID(), SrcPath: sourceFile, DstDir: dst},

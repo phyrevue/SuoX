@@ -75,6 +75,9 @@ func (a *App) startup(ctx context.Context) {
 			runtime.EventsEmit(a.ctx, "edit:event", ev)
 		}
 	})
+	go func() {
+		a.editMgr.PruneStaleCache(edit.DefaultCacheMaxAge, edit.DefaultCacheMaxBytes)
+	}()
 	a.pool.SetOnDisconnect(a.handleSiteDisconnected)
 	a.pool.SetOnReconnect(a.handleSiteReconnected)
 }

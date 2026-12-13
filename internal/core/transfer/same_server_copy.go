@@ -83,7 +83,7 @@ func (e *Engine) transferSameServerCopy(ctx context.Context, task store.Transfer
 	if item.SourceSampleHash == serverCopySourceSnapshot {
 		item.SourceSampleHash = ""
 		if srcEntry, err := src.Stat(ctx, item.SrcPath); err == nil {
-			if snapErr := e.captureSourceSnapshot(ctx, src, &item, srcEntry, false, false, false); snapErr != nil {
+			if snapErr := e.captureSourceSnapshot(ctx, src, &item, srcEntry, false, false, false, false); snapErr != nil {
 				return item, "", snapErr
 			}
 		}

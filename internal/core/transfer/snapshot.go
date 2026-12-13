@@ -14,7 +14,9 @@ import (
 	"tuu-sftp/internal/core/vfs"
 )
 
-const snapshotChunkSize int64 = 1024 * 1024
+// 2 MiB matches 64 * 32 KiB (MaxConcurrentRequestsPerFile * MaxPacket) so pkg/sftp
+// saturates its concurrent pipelined reader.
+const snapshotChunkSize int64 = 2 * 1024 * 1024
 
 var ErrSnapshotChanged = errors.New("snapshot: captured bytes changed while reading; retry to take a new snapshot")
 
@@ -42,6 +44,10 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 	defer reader.Close()
 	length := info.Size()
 	beforeMtime := info.ModTime().Unix()
+	agg := progressAggregatorFromContext(ctx)
+	if agg != nil && length != item.SourceSize {
+		agg.AdjustTotal(length - item.SourceSize)
+	}
 	total := task.TotalBytes + length - item.SourceSize
 	if !task.IsDir {
 		total = length
@@ -84,9 +90,17 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 		TaskID: task.ID, ItemID: item.ID, RouteMode: item.RouteMode,
 		State: store.StateTransferring, TotalBytes: total, TransferredBytes: task.TransferredBytes,
 	}
-	e.emit(progress)
+	if agg != nil {
+		agg.UpdateItem(item.ID, 0, item.RouteMode, store.StateTransferring)
+	} else {
+		e.emit(progress)
+	}
 	lastReport := time.Now()
 	digest, err := hashSnapshotPrefix(ctx, reader, length, stage, func(transferred int64) {
+		if agg != nil {
+			agg.UpdateItem(item.ID, transferred, item.RouteMode, store.StateTransferring)
+			return
+		}
 		if time.Since(lastReport) >= 250*time.Millisecond {
 			progress.TransferredBytes = task.TransferredBytes + transferred
 			e.emit(progress)
@@ -94,9 +108,13 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 		}
 	})
 	if err == nil {
-		progress.State = store.StateVerifying
-		progress.TransferredBytes = task.TransferredBytes + length
-		e.emit(progress)
+		if agg != nil {
+			agg.UpdateItem(item.ID, length, item.RouteMode, store.StateTransferring)
+		} else {
+			progress.State = store.StateVerifying
+			progress.TransferredBytes = task.TransferredBytes + length
+			e.emit(progress)
+		}
 		// Fast path: if the remote file did not change size or mtime while downloading
 		// and the server supports remote SHA-256, verify on the server with 0 extra
 		// network payload instead of downloading the entire file a second time.

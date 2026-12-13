@@ -34,6 +34,7 @@ type ManagedSession struct {
 	RsyncAvailable  bool
 	ExecSupported   bool
 	cancelKeepalive context.CancelFunc
+	hasher          *remoteHashBatcher
 }
 
 type Pool struct {
@@ -305,10 +306,10 @@ func (p *Pool) dialAndRegisterLocked(ctx context.Context, site store.Site, secre
 	// Probe SSH Exec, remote SHA-256 tool, and rsync availability without breaking SFTP-only accounts.
 	execOK, hashCmd, rsyncOK := probeRemoteCapabilities(ctx, client)
 	var hashFn vfs.RemoteHashFunc
+	var hasher *remoteHashBatcher
 	if execOK && hashCmd != "" {
-		hashFn = func(rctx context.Context, remotePath string) (string, error) {
-			return runRemoteSHA256(rctx, client, hashCmd, remotePath)
-		}
+		hasher = newRemoteHashBatcher(client, hashCmd)
+		hashFn = hasher.Hash
 	}
 
 	// Best-effort background cleanup of any expired tuu-sftp ephemeral keys on reconnect.
@@ -348,6 +349,7 @@ func (p *Pool) dialAndRegisterLocked(ctx context.Context, site store.Site, secre
 		RsyncAvailable:  rsyncOK,
 		ExecSupported:   execOK,
 		cancelKeepalive: cancelKeep,
+		hasher:          hasher,
 	}
 
 	go p.keepaliveLoop(keepCtx, site, secretOverride, sess)
@@ -396,6 +398,9 @@ func (p *Pool) closeSession(sess *ManagedSession) {
 	if sess.cancelKeepalive != nil {
 		sess.cancelKeepalive()
 	}
+	if sess.hasher != nil {
+		sess.hasher.Close()
+	}
 	_ = sess.SFTP.Close()
 	_ = sess.Client.Close()
 }
@@ -431,6 +436,9 @@ func (p *Pool) CloseAll() {
 	for _, sess := range all {
 		if sess.cancelKeepalive != nil {
 			sess.cancelKeepalive()
+		}
+		if sess.hasher != nil {
+			sess.hasher.Close()
 		}
 		_ = sess.SFTP.Close()
 		_ = sess.Client.Close()

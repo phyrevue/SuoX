@@ -1,12 +1,17 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"tuu-sftp/internal/core/store"
 	"tuu-sftp/internal/core/vfs"
@@ -207,5 +212,141 @@ func TestSkippedCopyDoesNotCountBytesAsTransferred(t *testing.T) {
 	got, err := os.ReadFile(dst)
 	if err != nil || string(got) != string(content) {
 		t.Fatalf("existing target modified by skip: err=%v", err)
+	}
+}
+
+type concurrencyProbeFS struct {
+	*vfs.LocalFS
+	customID    string
+	kind        vfs.EndpointKind
+	inFlight    atomic.Int32
+	maxInFlight atomic.Int32
+	sampleCalls atomic.Int32
+	readDelay   time.Duration
+}
+
+func (f *concurrencyProbeFS) ID() string             { return f.customID }
+func (f *concurrencyProbeFS) Kind() vfs.EndpointKind { return f.kind }
+
+func (f *concurrencyProbeFS) OpenRead(ctx context.Context, p string, offset int64) (io.ReadCloser, error) {
+	cur := f.inFlight.Add(1)
+	for {
+		prev := f.maxInFlight.Load()
+		if cur <= prev || f.maxInFlight.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	if f.readDelay > 0 {
+		time.Sleep(f.readDelay)
+	}
+	rc, err := f.LocalFS.OpenRead(ctx, p, offset)
+	if err != nil {
+		f.inFlight.Add(-1)
+		return nil, err
+	}
+	return &trackingReadCloser{ReadCloser: rc, onClose: func() { f.inFlight.Add(-1) }}, nil
+}
+
+func (f *concurrencyProbeFS) SampleHash(ctx context.Context, p string, size int64) (string, error) {
+	f.sampleCalls.Add(1)
+	return f.LocalFS.SampleHash(ctx, p, size)
+}
+
+type trackingReadCloser struct {
+	io.ReadCloser
+	onClose func()
+	closed  atomic.Bool
+}
+
+func (t *trackingReadCloser) Close() error {
+	if t.closed.CompareAndSwap(false, true) && t.onClose != nil {
+		t.onClose()
+	}
+	return t.ReadCloser.Close()
+}
+
+func TestDirectoryTransferRunsFilesConcurrentlyAndSkipsSmallPreSample(t *testing.T) {
+	db, srcDir, dstDir := newTestEnv(t)
+	batchDir := filepath.Join(srcDir, "many_small")
+	if err := os.MkdirAll(filepath.Join(batchDir, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	expected := make(map[string][]byte)
+	var totalBytes int64
+	for i := 0; i < 12; i++ {
+		rel := fmt.Sprintf("nested/wfc%02d.dat", i)
+		data := writeRandomFile(t, filepath.Join(batchDir, rel), 16*1024)
+		expected[rel] = data
+		totalBytes += int64(len(data))
+	}
+
+	srcFS := &concurrencyProbeFS{
+		LocalFS:   vfs.NewLocalFS(),
+		customID:  "sftp:cluster",
+		kind:      vfs.EndpointSFTP,
+		readDelay: 25 * time.Millisecond,
+	}
+	dstFS := vfs.NewLocalFS()
+	q := NewQueue(db, func(id string) (EndpointInfo, error) {
+		if id == srcFS.ID() {
+			return EndpointInfo{FS: srcFS}, nil
+		}
+		return EndpointInfo{FS: dstFS}, nil
+	}, nil)
+	q.FileWorkers = 4
+
+	task, err := q.Enqueue(context.Background(), EnqueueRequest{
+		Kind:           store.TaskCopy,
+		SrcEndpoint:    srcFS.ID(),
+		DstEndpoint:    dstFS.ID(),
+		SrcPath:        batchDir,
+		DstDir:         dstDir,
+		ConflictPolicy: store.ConflictOverwrite,
+	})
+	if err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	q.WaitTask(task.ID)
+
+	reloaded, err := db.GetTask(task.ID)
+	if err != nil || reloaded.State != store.StateDone {
+		t.Fatalf("task state=%s err=%v msg=%q", reloaded.State, err, reloaded.ErrorMsg)
+	}
+	if reloaded.TransferredBytes != totalBytes || reloaded.TotalBytes != totalBytes {
+		t.Fatalf("bytes mismatch: transferred=%d total=%d want=%d", reloaded.TransferredBytes, reloaded.TotalBytes, totalBytes)
+	}
+	if maxConc := srcFS.maxInFlight.Load(); maxConc < 2 {
+		t.Fatalf("expected concurrent directory file reads (>= 2 in flight), got max=%d", maxConc)
+	}
+	if samples := srcFS.sampleCalls.Load(); samples != 0 {
+		t.Fatalf("expected 0 pre-transfer SampleHash reads for fresh small copies, got %d", samples)
+	}
+	for rel, want := range expected {
+		got, err := os.ReadFile(filepath.Join(dstDir, "many_small", rel))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("copied file %s mismatch: err=%v", rel, err)
+		}
+	}
+}
+
+func TestTaskProgressAggregatorPreservesConcurrentSnapshotGrowth(t *testing.T) {
+	var last ProgressEvent
+	agg := newTaskProgressAggregator("t1", store.RouteSFTP, 100, 0, func(ev ProgressEvent) {
+		last = ev
+	})
+	// Two files grow concurrently while in-flight (+20 and +30 => total 150).
+	agg.AdjustTotal(20)
+	agg.AdjustTotal(30)
+	agg.UpdateItem("a", 70, store.RouteSFTP, store.StateTransferring)
+	agg.UpdateItem("b", 40, store.RouteSFTP, store.StateTransferring)
+	// Finishing item "a" must not clobber the +30 growth already recorded for in-flight item "b".
+	agg.FinishItem("a", 70, false, store.RouteSFTP)
+	agg.mu.Lock()
+	agg.lastEmitAt = time.Time{}
+	agg.emitLocked(store.StateTransferring, true)
+	agg.mu.Unlock()
+	if last.TotalBytes != 150 || last.TransferredBytes != 110 {
+		t.Fatalf("unexpected progress after FinishItem: transferred=%d total=%d (want 110/150)", last.TransferredBytes, last.TotalBytes)
 	}
 }

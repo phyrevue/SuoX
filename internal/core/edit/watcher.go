@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	iofs "io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +63,14 @@ const (
 	editMinCopyBufSize  int64 = 64 * 1024
 	editUploadBufSize   int   = 1024 * 1024
 	editProgressStep          = 200 * time.Millisecond
+
+	// Cache cleanup defaults for ~/.cache/tuu-sftp/edit/<sessionID>.
+	DefaultCacheMaxAge   = 24 * time.Hour
+	DefaultCacheMaxBytes = 256 * 1024 * 1024 // 256 MiB
+	cacheRecentGrace     = 10 * time.Minute
+	runtimeCleanGrace    = time.Hour
+	runtimePruneInterval = 30 * time.Minute
+	editCleanMarkerName  = ".suox-clean"
 )
 
 type localFileSig struct {
@@ -100,6 +110,7 @@ type activeSession struct {
 	remoteSize    int64
 	remoteModTime int64
 	cancel        context.CancelFunc
+	done          chan struct{}
 }
 
 // Manager downloads remote files to isolated cache paths, opens them in the user's local editor,
@@ -112,9 +123,13 @@ type Manager struct {
 	PollInterval time.Duration
 	LaunchFunc   func(ctx context.Context, localPath string, editorCmd string) error
 
-	mu        sync.Mutex
-	sessions  map[string]*activeSession
-	openLocks map[string]*sync.Mutex
+	mu          sync.Mutex
+	sessions    map[string]*activeSession
+	pendingDirs map[string]bool
+	openLocks   map[string]*sync.Mutex
+	lastPrune   time.Time
+	pruneMu     sync.Mutex
+	pruneWG     sync.WaitGroup
 }
 
 func NewManager(cacheRoot string, resolve transfer.FSResolver, onEvent func(EditEvent)) *Manager {
@@ -132,6 +147,7 @@ func NewManager(cacheRoot string, resolve transfer.FSResolver, onEvent func(Edit
 		PollInterval: 800 * time.Millisecond,
 		LaunchFunc:   defaultLaunchEditor,
 		sessions:     make(map[string]*activeSession),
+		pendingDirs:  make(map[string]bool),
 		openLocks:    make(map[string]*sync.Mutex),
 	}
 }
@@ -213,6 +229,15 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 	}
 
 	sessionID := uuid.NewString()[:8]
+	m.mu.Lock()
+	m.pendingDirs[sessionID] = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.pendingDirs, sessionID)
+		m.mu.Unlock()
+	}()
+
 	tempDir := filepath.Join(m.cacheRoot, sessionID)
 	if err := os.MkdirAll(tempDir, 0o700); err != nil {
 		return SessionInfo{}, fmt.Errorf("create edit cache dir: %w", err)
@@ -244,6 +269,7 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 		remoteSize:    dl.size,
 		remoteModTime: st.ModTimeUnix,
 		cancel:        cancel,
+		done:          make(chan struct{}),
 	}
 
 	if m.LaunchFunc != nil {
@@ -256,6 +282,7 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 	info := sess.info
 	m.mu.Lock()
 	m.sessions[sessionID] = sess
+	delete(m.pendingDirs, sessionID)
 	m.mu.Unlock()
 
 	m.emit(EditEvent{
@@ -268,6 +295,7 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 	})
 
 	go m.watchLoop(watchCtx, sess)
+	m.maybePruneRuntime()
 	return info, nil
 }
 
@@ -312,16 +340,42 @@ func (m *Manager) StopSession(sessionID string) {
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
 	ids := make([]string, 0, len(m.sessions))
-	for id := range m.sessions {
+	sessions := make([]*activeSession, 0, len(m.sessions))
+	for id, s := range m.sessions {
 		ids = append(ids, id)
+		sessions = append(sessions, s)
 	}
 	m.mu.Unlock()
 	for _, id := range ids {
 		m.StopSession(id)
 	}
+	// Briefly wait for stopped watch loops to write clean-session markers and any
+	// in-flight background cache prune to finish before shutdown or test teardown.
+	done := make(chan struct{})
+	go func() {
+		for _, s := range sessions {
+			if s.done != nil {
+				<-s.done
+			}
+		}
+		m.pruneWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 func (m *Manager) watchLoop(ctx context.Context, sess *activeSession) {
+	defer func() {
+		m.markSessionCleanIfUnmodified(sess)
+		if sess.done != nil {
+			close(sess.done)
+		}
+	}()
 	interval := m.PollInterval
 	if interval <= 0 {
 		interval = 800 * time.Millisecond
@@ -1316,4 +1370,271 @@ func (m *Manager) RecoverCrashedEdits(ctx context.Context, endpointID string) []
 		}
 	}
 	return reports
+}
+
+// editCleanMarker records the exact local file state when a watch session stops
+// cleanly with no unsynced changes, allowing safe reclamation on future prunes
+// while protecting any edits saved after auto-upload was stopped.
+type editCleanMarker struct {
+	File        string `json:"file"`
+	Size        int64  `json:"size"`
+	ModTimeNano int64  `json:"modTimeNano"`
+	Hash        string `json:"hash"`
+}
+
+func (m *Manager) markSessionCleanIfUnmodified(sess *activeSession) {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+
+	localPath := sess.info.LocalPath
+	if localPath == "" {
+		return
+	}
+	dir := filepath.Dir(localPath)
+	if _, err := os.Stat(filepath.Join(dir, editJournalName)); err == nil {
+		// Interrupted upload journal is still present; never mark clean.
+		return
+	}
+
+	st, err := os.Stat(localPath)
+	if errors.Is(err, os.ErrNotExist) {
+		_ = writeCleanMarker(dir, editCleanMarker{})
+		return
+	}
+	if err != nil || st.IsDir() {
+		return
+	}
+	if st.Size() != sess.localStat.size {
+		return
+	}
+	if !sameSettledLocalSig(st, sess.localStat) {
+		curHash, _, err := fileSHA256WithState(localPath)
+		if err != nil || curHash != sess.lastHash {
+			return
+		}
+	}
+	_ = writeCleanMarker(dir, editCleanMarker{
+		File:        filepath.Base(localPath),
+		Size:        st.Size(),
+		ModTimeNano: st.ModTime().UnixNano(),
+		Hash:        sess.lastHash,
+	})
+}
+
+func writeCleanMarker(dir string, marker editCleanMarker) error {
+	data, err := json.Marshal(marker)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, editCleanMarkerName), data, 0o600)
+}
+
+func isCleanMarkerStillValid(dir string, entries []os.DirEntry) bool {
+	data, err := os.ReadFile(filepath.Join(dir, editCleanMarkerName))
+	if err != nil {
+		return false
+	}
+	var marker editCleanMarker
+	if json.Unmarshal(data, &marker) != nil {
+		return false
+	}
+	foundTracked := false
+	for _, e := range entries {
+		name := e.Name()
+		if name == editCleanMarkerName {
+			continue
+		}
+		if marker.File != "" && name == marker.File && !e.IsDir() {
+			foundTracked = true
+			continue
+		}
+		// Any extra file (e.g. editor swap/backup file) means the dir is not clean.
+		return false
+	}
+	if !foundTracked {
+		return true
+	}
+	filePath := filepath.Join(dir, marker.File)
+	st, err := os.Stat(filePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil || st.IsDir() {
+		return false
+	}
+	if st.Size() != marker.Size || st.ModTime().UnixNano() != marker.ModTimeNano {
+		return false
+	}
+	// Guard against coarse filesystem mtime ticks when a same-size edit occurs
+	// immediately after the clean marker was written.
+	if time.Since(st.ModTime()) < time.Second && st.Size() <= 4*1024*1024 && marker.Hash != "" {
+		curHash, _, err := fileSHA256WithState(filePath)
+		if err != nil || curHash != marker.Hash {
+			return false
+		}
+	}
+	return true
+}
+
+func dirSizeAndLatestModTime(dir string) (int64, time.Time) {
+	var total int64
+	var latest time.Time
+	hasFile := false
+	_ = filepath.WalkDir(dir, func(path string, d iofs.DirEntry, err error) error {
+		if err != nil || path == dir {
+			return nil
+		}
+		if d.Name() == editCleanMarkerName && filepath.Dir(path) == dir {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			total += info.Size()
+			hasFile = true
+			if info.ModTime().After(latest) {
+				latest = info.ModTime()
+			}
+		}
+		return nil
+	})
+	if !hasFile {
+		if st, err := os.Stat(dir); err == nil {
+			latest = st.ModTime()
+		}
+	}
+	return total, latest
+}
+
+// PruneStaleCache removes inactive edit cache directories that are safe to reclaim:
+//  1. Directories marked clean when their session stopped, if the local file was not
+//     subsequently modified and no extra files (e.g. editor swap files) exist.
+//  2. Inactive directories older than maxAge (when maxAge > 0).
+//  3. Oldest inactive directories outside a short recent-activity grace window when
+//     total remaining cache size exceeds maxTotalBytes (when maxTotalBytes > 0).
+//
+// Active sessions and directories containing edit-journal.json are never deleted.
+func (m *Manager) PruneStaleCache(maxAge time.Duration, maxTotalBytes int64) int {
+	return m.pruneCache(maxAge, maxTotalBytes, 0)
+}
+
+func (m *Manager) maybePruneRuntime() {
+	now := time.Now()
+	m.mu.Lock()
+	if !m.lastPrune.IsZero() && now.Sub(m.lastPrune) < runtimePruneInterval {
+		m.mu.Unlock()
+		return
+	}
+	m.lastPrune = now
+	m.mu.Unlock()
+
+	m.pruneWG.Add(1)
+	go func() {
+		defer m.pruneWG.Done()
+		m.pruneCache(DefaultCacheMaxAge, DefaultCacheMaxBytes, runtimeCleanGrace)
+	}()
+}
+
+func (m *Manager) pruneCache(maxAge time.Duration, maxTotalBytes int64, cleanGrace time.Duration) int {
+	m.pruneMu.Lock()
+	defer m.pruneMu.Unlock()
+
+	now := time.Now()
+	m.mu.Lock()
+	m.lastPrune = now
+	activeIDs := make(map[string]bool, len(m.sessions)+len(m.pendingDirs))
+	for id := range m.sessions {
+		activeIDs[id] = true
+	}
+	for id := range m.pendingDirs {
+		activeIDs[id] = true
+	}
+	m.mu.Unlock()
+
+	dirs, err := os.ReadDir(m.cacheRoot)
+	if err != nil {
+		return 0
+	}
+
+	type cacheCandidate struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var remaining []cacheCandidate
+	var totalBytes int64
+	removed := 0
+
+	for _, d := range dirs {
+		if !d.IsDir() || activeIDs[d.Name()] {
+			continue
+		}
+		dir := filepath.Join(m.cacheRoot, d.Name())
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		hasJournal := false
+		var markerModTime time.Time
+		hasMarker := false
+		for _, e := range entries {
+			switch e.Name() {
+			case editJournalName:
+				hasJournal = true
+			case editCleanMarkerName:
+				if info, ierr := e.Info(); ierr == nil && !e.IsDir() {
+					hasMarker = true
+					markerModTime = info.ModTime()
+				}
+			}
+		}
+		if hasJournal {
+			// Preserve crash-recovery journals for RecoverCrashedEdits.
+			continue
+		}
+		if hasMarker && (cleanGrace <= 0 || now.Sub(markerModTime) >= cleanGrace) && isCleanMarkerStillValid(dir, entries) {
+			if os.RemoveAll(dir) == nil {
+				removed++
+				continue
+			}
+		}
+		size, latestMod := dirSizeAndLatestModTime(dir)
+		if maxAge > 0 && !latestMod.IsZero() && now.Sub(latestMod) > maxAge {
+			if os.RemoveAll(dir) == nil {
+				removed++
+				continue
+			}
+		}
+		remaining = append(remaining, cacheCandidate{
+			path:    dir,
+			size:    size,
+			modTime: latestMod,
+		})
+		totalBytes += size
+	}
+
+	if maxTotalBytes > 0 && totalBytes > maxTotalBytes {
+		sort.Slice(remaining, func(i, j int) bool {
+			if !remaining[i].modTime.Equal(remaining[j].modTime) {
+				return remaining[i].modTime.Before(remaining[j].modTime)
+			}
+			return remaining[i].path < remaining[j].path
+		})
+		for _, cand := range remaining {
+			if totalBytes <= maxTotalBytes {
+				break
+			}
+			if !cand.modTime.IsZero() && now.Sub(cand.modTime) < cacheRecentGrace {
+				continue
+			}
+			if os.RemoveAll(cand.path) == nil {
+				removed++
+				totalBytes -= cand.size
+			}
+		}
+	}
+
+	return removed
 }

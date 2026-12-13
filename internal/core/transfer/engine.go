@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defaultChunkSize         int64 = 256 * 1024
+	defaultChunkSize         int64 = 1024 * 1024
 	defaultWriteWorkers            = 4
 	watermarkPersistStep     int64 = 2 * 1024 * 1024
 	fullSnapshotPrefix             = "sha256:"
@@ -80,6 +80,13 @@ func NewEngine(db *store.DB, resolve FSResolver, onProgress func(ProgressEvent))
 		ChunkSize:  defaultChunkSize,
 		Workers:    defaultWriteWorkers,
 	}
+}
+
+func (e *Engine) effectiveChunkSize() int64 {
+	if e.ChunkSize > 0 {
+		return e.ChunkSize
+	}
+	return defaultChunkSize
 }
 
 func (e *Engine) emit(ev ProgressEvent) {
@@ -266,7 +273,10 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 	}
 	rsyncCopy := useS2S && task.Kind == store.TaskCopy && os.FileMode(srcEntry.Mode).IsRegular()
 	sameHostCopy := !useS2S && task.Kind == store.TaskCopy && item.RouteMode == store.RouteSameHostCopy && os.FileMode(srcEntry.Mode).IsRegular() && !dstEp.Site.SftpCopyFullHash
-	if err := e.captureSourceSnapshot(ctx, srcFS, &item, srcEntry, useS2S, rsyncCopy, sameHostCopy); err != nil {
+	skipPreSample := task.Kind == store.TaskCopy && !useS2S && !rsyncCopy && !sameHostCopy &&
+		item.RouteMode != store.RouteSameHostCopy &&
+		item.SourceSampleHash == "" && item.CommittedOffset == 0 && srcEntry.Size <= e.effectiveChunkSize()
+	if err := e.captureSourceSnapshot(ctx, srcFS, &item, srcEntry, useS2S, rsyncCopy, sameHostCopy, skipPreSample); err != nil {
 		return e.failItem(item, err)
 	}
 
@@ -315,7 +325,7 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 					if err != nil {
 						return e.failItem(item, fmt.Errorf("stat source before relay: %w", err))
 					}
-					if err := e.captureSourceSnapshot(ctx, srcFS, &item, srcEntry, false, false, false); err != nil {
+					if err := e.captureSourceSnapshot(ctx, srcFS, &item, srcEntry, false, false, false, false); err != nil {
 						return e.failItem(item, err)
 					}
 					rsyncCopy = false
@@ -368,15 +378,19 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 	if err := e.db.UpsertItem(item); err != nil {
 		return item, err
 	}
-	e.emit(ProgressEvent{
-		TaskID:           task.ID,
-		ItemID:           item.ID,
-		State:            store.StateVerifying,
-		RouteMode:        item.RouteMode,
-		TransferredBytes: item.SourceSize,
-		TotalBytes:       item.SourceSize,
-		Message:          "verifying integrity before commit",
-	})
+	if agg := progressAggregatorFromContext(ctx); agg != nil {
+		agg.UpdateItem(item.ID, item.SourceSize, item.RouteMode, store.StateTransferring)
+	} else {
+		e.emit(ProgressEvent{
+			TaskID:           task.ID,
+			ItemID:           item.ID,
+			State:            store.StateVerifying,
+			RouteMode:        item.RouteMode,
+			TransferredBytes: item.SourceSize,
+			TotalBytes:       item.SourceSize,
+			Message:          "verifying integrity before commit",
+		})
+	}
 	if rsyncCopy {
 		return e.commitMetadataCopy(ctx, task, srcEp, dstEp, item, store.VerifyRsync, s2sStageDir)
 	}
@@ -448,7 +462,7 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 	return e.commitVerified(ctx, task, srcEp, dstEp, item, verifyMode, expectedDigest, stageDir)
 }
 
-func (e *Engine) captureSourceSnapshot(ctx context.Context, fs vfs.FileSystem, item *store.TransferItem, entry vfs.Entry, useS2S, rsyncCopy, sameHostCopy bool) error {
+func (e *Engine) captureSourceSnapshot(ctx context.Context, fs vfs.FileSystem, item *store.TransferItem, entry vfs.Entry, useS2S, rsyncCopy, sameHostCopy, skipPreSample bool) error {
 	previous := item.SourceSampleHash
 	if previous != "" && (entry.Size != item.SourceSize || entry.ModTimeUnix != item.SourceMtime ||
 		((previous == rsyncSourceSnapshot || previous == serverCopySourceSnapshot) && !os.FileMode(entry.Mode).IsRegular())) {
@@ -457,6 +471,10 @@ func (e *Engine) captureSourceSnapshot(ctx context.Context, fs vfs.FileSystem, i
 	snapshot := rsyncSourceSnapshot
 	if sameHostCopy {
 		snapshot = serverCopySourceSnapshot
+	} else if skipPreSample {
+		// Fresh single-pass copies (<= 1 chunk) stream the entire file once and verify
+		// post-transfer metadata + full digest, avoiding a redundant pre-transfer SFTP read.
+		snapshot = ""
 	} else if !rsyncCopy {
 		mode := store.VerifySampleSHA256
 		if useS2S || item.RouteMode == store.RouteSameHostCopy {
@@ -701,11 +719,76 @@ func (e *Engine) transferChunks(
 
 	var streamHash = sha256.New()
 	trackStreamHash := startOffset == 0
+	agg := progressAggregatorFromContext(ctx)
 
-	chunkSize := e.ChunkSize
-	if chunkSize <= 0 {
-		chunkSize = defaultChunkSize
+	chunkSize := e.effectiveChunkSize()
+	remaining := item.SourceSize - startOffset
+
+	// Fast single-pass path for small files (<= chunkSize): avoids spawning a
+	// per-file write worker pool and channel for every small file in a directory.
+	if remaining <= chunkSize {
+		buf := make([]byte, remaining)
+		n, rerr := io.ReadFull(rFile, buf)
+		_ = rFile.Close()
+		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+			_ = wFile.Close()
+			return item, "", fmt.Errorf("read source at %d: %w", startOffset, rerr)
+		}
+		var writeErr error
+		finalCommitted := startOffset
+		if n > 0 {
+			if trackStreamHash {
+				_, _ = streamHash.Write(buf[:n])
+			}
+			nw, werr := wFile.WriteAt(buf[:n], startOffset)
+			if werr != nil {
+				writeErr = fmt.Errorf("write chunk at %d: %w", startOffset, werr)
+			} else if nw != n {
+				writeErr = fmt.Errorf("short write at %d: %d/%d", startOffset, nw, n)
+			} else {
+				finalCommitted = startOffset + int64(nw)
+				if e.Faults != nil && e.Faults.OnAfterChunkWrite != nil {
+					if ferr := e.Faults.OnAfterChunkWrite(startOffset, int64(nw), finalCommitted); ferr != nil {
+						writeErr = ferr
+					}
+				}
+			}
+		}
+		syncErr := wFile.Sync()
+		closeErr := wFile.Close()
+		item.CommittedOffset = finalCommitted
+		_ = e.db.UpsertItem(item)
+		if agg != nil {
+			agg.UpdateItem(item.ID, finalCommitted, item.RouteMode, store.StateTransferring)
+		} else {
+			e.emit(ProgressEvent{
+				TaskID:           task.ID,
+				ItemID:           item.ID,
+				State:            store.StateTransferring,
+				RouteMode:        item.RouteMode,
+				TransferredBytes: finalCommitted,
+				TotalBytes:       item.SourceSize,
+			})
+		}
+		if writeErr != nil {
+			return item, "", writeErr
+		}
+		if ctx.Err() != nil {
+			return item, "", ctx.Err()
+		}
+		if syncErr != nil {
+			return item, "", syncErr
+		}
+		if closeErr != nil {
+			return item, "", closeErr
+		}
+		digest := ""
+		if trackStreamHash && finalCommitted == item.SourceSize {
+			digest = hex.EncodeToString(streamHash.Sum(nil))
+		}
+		return item, digest, nil
 	}
+
 	workers := e.Workers
 	if workers <= 0 {
 		workers = defaultWriteWorkers
@@ -749,20 +832,24 @@ func (e *Engine) transferChunks(
 			_ = e.db.UpsertItem(item)
 			lastPersisted = committed
 			lastPersistTime = now
-			elapsed := now.Sub(startedAt).Seconds()
-			var bps int64
-			if elapsed > 0 {
-				bps = int64(float64(committed-startOffset) / elapsed)
+			if agg != nil {
+				agg.UpdateItem(item.ID, committed, item.RouteMode, store.StateTransferring)
+			} else {
+				elapsed := now.Sub(startedAt).Seconds()
+				var bps int64
+				if elapsed > 0 {
+					bps = int64(float64(committed-startOffset) / elapsed)
+				}
+				e.emit(ProgressEvent{
+					TaskID:           task.ID,
+					ItemID:           item.ID,
+					State:            store.StateTransferring,
+					RouteMode:        item.RouteMode,
+					TransferredBytes: committed,
+					TotalBytes:       item.SourceSize,
+					BytesPerSec:      bps,
+				})
 			}
-			e.emit(ProgressEvent{
-				TaskID:           task.ID,
-				ItemID:           item.ID,
-				State:            store.StateTransferring,
-				RouteMode:        item.RouteMode,
-				TransferredBytes: committed,
-				TotalBytes:       item.SourceSize,
-				BytesPerSec:      bps,
-			})
 		}
 	}
 

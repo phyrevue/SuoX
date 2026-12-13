@@ -511,3 +511,162 @@ func TestOpenRemoteFileUsesLargeReadBufferAndEmitsProgress(t *testing.T) {
 		t.Fatalf("downloaded local file mismatch: err=%v len=%d want=%d", err, len(got), len(payload))
 	}
 }
+
+func TestCleanSessionMarkerAndStartupPrune(t *testing.T) {
+	tmp := t.TempDir()
+	cacheRoot := filepath.Join(tmp, "cache")
+	cleanRemote := filepath.Join(tmp, "clean.txt")
+	postEditRemote := filepath.Join(tmp, "post-edit.txt")
+	dirtyRemote := filepath.Join(tmp, "dirty.txt")
+	for p, body := range map[string]string{
+		cleanRemote:    "read only content\n",
+		postEditRemote: "before stop content\n",
+		dirtyRemote:    "initial content\n",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	localFS := vfs.NewLocalFS()
+	mgr := NewManager(cacheRoot, func(string) (transfer.EndpointInfo, error) {
+		return transfer.EndpointInfo{FS: localFS}, nil
+	}, nil)
+	mgr.PollInterval = time.Hour
+	mgr.LaunchFunc = nil
+
+	cleanSess, err := mgr.OpenRemoteFile(context.Background(), "sftp:r1", cleanRemote, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	postEditSess, err := mgr.OpenRemoteFile(context.Background(), "sftp:r1", postEditRemote, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirtySess, err := mgr.OpenRemoteFile(context.Background(), "sftp:r1", dirtyRemote, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Modify dirtySess BEFORE stopping so it has unsynced edits when closed.
+	if err := os.WriteFile(dirtySess.LocalPath, []byte("unsynced edit before close\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr.CloseAll()
+
+	// All working files must still exist right after CloseAll (external editors may still be open).
+	for _, p := range []string{cleanSess.LocalPath, postEditSess.LocalPath, dirtySess.LocalPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected working file %s to remain after CloseAll: %v", p, err)
+		}
+	}
+
+	// cleanSess and postEditSess were unmodified on stop -> clean marker written;
+	// dirtySess had unsynced edits -> no clean marker.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(cleanSess.LocalPath), editCleanMarkerName)); err != nil {
+		t.Fatalf("expected clean marker for unmodified session: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dirtySess.LocalPath), editCleanMarkerName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dirty session should not receive clean marker, got err=%v", err)
+	}
+
+	// Simulate user saving a same-size edit AFTER SuoX stopped watching.
+	if err := os.WriteFile(postEditSess.LocalPath, []byte("AFTER  stop content\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate next app startup with a fresh Manager pointing to the same cacheRoot.
+	mgr2 := NewManager(cacheRoot, func(string) (transfer.EndpointInfo, error) {
+		return transfer.EndpointInfo{FS: localFS}, nil
+	}, nil)
+	removed := mgr2.PruneStaleCache(DefaultCacheMaxAge, DefaultCacheMaxBytes)
+	if removed != 1 {
+		t.Fatalf("expected exactly 1 clean dir pruned, got %d", removed)
+	}
+	if _, err := os.Stat(filepath.Dir(cleanSess.LocalPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected clean session dir to be pruned, got err=%v", err)
+	}
+	if _, err := os.Stat(postEditSess.LocalPath); err != nil {
+		t.Fatalf("post-stop edit should be preserved, got err=%v", err)
+	}
+	if _, err := os.Stat(dirtySess.LocalPath); err != nil {
+		t.Fatalf("unsynced dirty session should be preserved, got err=%v", err)
+	}
+}
+
+func TestPruneStaleCacheRespectsJournalsMaxAgeAndByteCap(t *testing.T) {
+	tmp := t.TempDir()
+	cacheRoot := filepath.Join(tmp, "cache")
+	if err := os.MkdirAll(cacheRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	makeDir := func(name, fileName string, data []byte, age time.Duration) string {
+		dir := filepath.Join(cacheRoot, name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, fileName)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(-age)
+		if err := os.Chtimes(p, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	// 1. Expired (> 24h) legacy dir without clean marker -> pruned by maxAge.
+	expiredDir := makeDir("expired01", "old.log", bytes.Repeat([]byte("a"), 100), 30*time.Hour)
+
+	// 2. Expired dir WITH edit-journal.json -> MUST NEVER be pruned.
+	journalDir := makeDir("journal01", "crashed.txt", bytes.Repeat([]byte("j"), 200), 48*time.Hour)
+	if err := writeEditJournal(journalDir, editJournal{
+		EndpointID: "sftp:r1",
+		RemotePath: "/remote/crashed.txt",
+		LocalPath:  filepath.Join(journalDir, "crashed.txt"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Three non-expired dirs totaling 380 bytes with cap 150 bytes:
+	//    - lruOld (40m ago, 100B) -> evicted by LRU
+	//    - lruMid (25m ago, 100B) -> evicted by LRU
+	//    - recent (2m ago, 180B)  -> still over cap, but within cacheRecentGrace, kept
+	lruOldDir := makeDir("lruold001", "a.out", bytes.Repeat([]byte("b"), 100), 40*time.Minute)
+	lruMidDir := makeDir("lrumid002", "b.out", bytes.Repeat([]byte("c"), 100), 25*time.Minute)
+	recentDir := makeDir("recent003", "c.out", bytes.Repeat([]byte("d"), 180), 2*time.Minute)
+
+	// 4. Clean dir with an editor swap file alongside it -> NOT pruned immediately.
+	swapDir := makeDir("swap00004", "note.txt", []byte("hello"), 5*time.Minute)
+	if st, err := os.Stat(filepath.Join(swapDir, "note.txt")); err == nil {
+		_ = writeCleanMarker(swapDir, editCleanMarker{
+			File:        "note.txt",
+			Size:        st.Size(),
+			ModTimeNano: st.ModTime().UnixNano(),
+		})
+	}
+	if err := os.WriteFile(filepath.Join(swapDir, ".note.txt.swp"), []byte("swap"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(cacheRoot, nil, nil)
+	removed := mgr.PruneStaleCache(24*time.Hour, 150)
+	if removed != 3 {
+		t.Fatalf("expected 3 pruned dirs (expired + 2 LRU), got %d", removed)
+	}
+
+	for _, gone := range []string{expiredDir, lruOldDir, lruMidDir} {
+		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s to be pruned, got err=%v", gone, err)
+		}
+	}
+	for _, kept := range []string{journalDir, recentDir, swapDir} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected %s to be kept, got err=%v", kept, err)
+		}
+	}
+}
