@@ -13,15 +13,15 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	sshpool "tuu-sftp/internal/core/ssh"
-	"tuu-sftp/internal/core/vfs"
+	sshpool "suox/internal/core/ssh"
+	"suox/internal/core/vfs"
 )
 
 var errS2SRemoteDNS = errors.New("direct SSH initiator could not resolve the peer hostname")
 
 const sshDNSError = "Could not resolve hostname "
 const remoteDNSFailure = "TUU_DNS_LOOKUP_FAILED"
-const s2sPeerAlias = "tuu-sftp-peer"
+const s2sPeerAlias = "suox-peer"
 
 func isS2SHostname(host string) bool {
 	_, err := netip.ParseAddr(strings.Trim(host, "[]"))

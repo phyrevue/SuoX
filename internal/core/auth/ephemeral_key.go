@@ -16,13 +16,13 @@ import (
 )
 
 const (
-	ephemeralPrefix     = "tuu-sftp-ephemeral-"
+	ephemeralPrefix     = "suox-ephemeral-"
 	DefaultEphemeralTTL = 30 * time.Minute
 )
 
 var (
 	safeTagRe   = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-	ephemeralRe = regexp.MustCompile(`tuu-sftp-ephemeral-[a-zA-Z0-9_-]+-([0-9]{10,})$`)
+	ephemeralRe = regexp.MustCompile(`(?:suox|tuu-sftp)-ephemeral-[a-zA-Z0-9_-]+-([0-9]{10,})$`)
 )
 
 // BuildEphemeralTag returns a deterministic, shell-safe comment tag embedding expiration unix timestamp.
@@ -80,7 +80,7 @@ func FormatRestrictedAuthorizedKeyForServer(pubKey ssh.PublicKey, tag string, ex
 	// - Identically parsed by sh, bash, zsh, dash, AND fish login shells.
 	// - `set -f` disables globbing; `exec $SSH_ORIGINAL_COMMAND` executes argv directly without shell re-parsing,
 	//   blocking shell chaining (`;`, `|`, `&`, `$(...)`, backticks).
-	guardCmd := `/bin/sh -c 'set -f; case "$SSH_ORIGINAL_COMMAND" in "rsync --server "*) exec $SSH_ORIGINAL_COMMAND ;; *) echo tuu-sftp-denied >&2; exit 126 ;; esac'`
+	guardCmd := `/bin/sh -c 'set -f; case "$SSH_ORIGINAL_COMMAND" in "rsync --server "*) exec $SSH_ORIGINAL_COMMAND ;; *) echo suox-denied >&2; exit 126 ;; esac'`
 	// OpenSSH authorized_keys command="..." only requires escaping double quotes (and guardCmd has zero backslashes).
 	escapedCmd := strings.ReplaceAll(guardCmd, `"`, `\"`)
 
@@ -179,7 +179,8 @@ func removeKeyCommand(targetPath, tag string) (cmd string, stdin string, err err
 	return fmt.Sprintf(`/bin/sh -c 'set -e; IFS= read -r ak; [ -f "$ak" ] || exit 0; umask 077; tmp="$ak.tuu-clean.$$"; %s < "$ak" > "$tmp"; chmod 600 "$tmp"; mv -f "$tmp" "$ak"' _ %s`, filter, tag), targetPath + "\n", nil
 }
 
-// FilterExpiredEphemeralLines removes lines carrying an expired `tuu-sftp-ephemeral-<id>-<expUnix>` tag.
+// FilterExpiredEphemeralLines removes lines carrying an expired `suox-ephemeral-<id>-<expUnix>`
+// (or legacy `tuu-sftp-ephemeral-<id>-<expUnix>`) tag.
 func FilterExpiredEphemeralLines(content string, nowUnix int64) (string, int) {
 	lines := strings.Split(content, "\n")
 	kept := make([]string, 0, len(lines))
@@ -197,7 +198,7 @@ func FilterExpiredEphemeralLines(content string, nowUnix int64) (string, int) {
 	return strings.Join(kept, "\n"), removed
 }
 
-// CleanupExpiredEphemeralKeys reads ~/.ssh/authorized_keys and removes any expired tuu-sftp ephemeral keys
+// CleanupExpiredEphemeralKeys reads ~/.ssh/authorized_keys and removes any expired SuoX ephemeral keys
 // left behind by previous crashes or network drops.
 func CleanupExpiredEphemeralKeys(ctx context.Context, client *ssh.Client, nowUnix int64) error {
 	unlock := lockAuthorizedKeys(client, "")

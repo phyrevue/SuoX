@@ -40,7 +40,7 @@ func TestInstallKeyCommandSurvivesHostilePathUnderEveryShell(t *testing.T) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			tmp := t.TempDir()
 			targetPath := filepath.Join(tmp, hostileDirName, "authorized_keys")
-			cmd, stdin := installKeyCommand(targetPath, "ssh-ed25519 AAAAExampleKey tuu-sftp-ephemeral-t1-1800000000")
+			cmd, stdin := installKeyCommand(targetPath, "ssh-ed25519 AAAAExampleKey suox-ephemeral-t1-1800000000")
 			out, err := runViaLoginShell(t, shell, cmd, stdin, tmp)
 			if err != nil {
 				t.Fatalf("install failed under %s: %v, out=%q", shell, err, out)
@@ -49,7 +49,7 @@ func TestInstallKeyCommandSurvivesHostilePathUnderEveryShell(t *testing.T) {
 			if err != nil {
 				t.Fatalf("authorized_keys not created at hostile path: %v", err)
 			}
-			if string(data) != "ssh-ed25519 AAAAExampleKey tuu-sftp-ephemeral-t1-1800000000\n" {
+			if string(data) != "ssh-ed25519 AAAAExampleKey suox-ephemeral-t1-1800000000\n" {
 				t.Fatalf("unexpected authorized_keys content: %q", data)
 			}
 			if info, err := os.Stat(targetPath); err == nil && info.Mode().Perm() != 0o600 {
@@ -65,8 +65,8 @@ func TestInstallKeyCommandSurvivesHostilePathUnderEveryShell(t *testing.T) {
 func TestRemoveKeyCommandStripsOnlyTheExactTag(t *testing.T) {
 	const (
 		regular = "ssh-ed25519 AAAAUserKey user@laptop"
-		target  = "ssh-ed25519 AAAATarget tuu-sftp-ephemeral-t1-1800000000"
-		longer  = "ssh-ed25519 AAAALonger tuu-sftp-ephemeral-t1-18000000001"
+		target  = "ssh-ed25519 AAAATarget suox-ephemeral-t1-1800000000"
+		longer  = "ssh-ed25519 AAAALonger suox-ephemeral-t1-18000000001"
 		last    = "ssh-ed25519 AAAALast user@no-trailing-newline"
 	)
 	for _, shell := range availableShells(t) {
@@ -81,7 +81,7 @@ func TestRemoveKeyCommandStripsOnlyTheExactTag(t *testing.T) {
 			if err := os.WriteFile(targetPath, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd, stdin, err := removeKeyCommand(targetPath, "tuu-sftp-ephemeral-t1-1800000000")
+			cmd, stdin, err := removeKeyCommand(targetPath, "suox-ephemeral-t1-1800000000")
 			if err != nil {
 				t.Fatal(err)
 			}

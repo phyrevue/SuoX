@@ -1,4 +1,5 @@
 import type { OptionalColumnKey, TableColumnConfig } from '../types/models';
+import { getStoredPref, setStoredPref } from './storage.ts';
 
 export const OPTIONAL_COLUMN_ORDER: readonly OptionalColumnKey[] = ['size', 'perms', 'mtime'] as const;
 
@@ -19,7 +20,7 @@ export const DEFAULT_COLUMN_CONFIG: TableColumnConfig = {
   },
 };
 
-const STORAGE_KEY = 'tuu-sftp-columns-v1';
+const STORAGE_SUFFIX = 'columns-v1';
 
 export function clampColumnWidth(col: OptionalColumnKey, value: number): number {
   const { min, max } = COLUMN_LIMITS[col];
@@ -29,7 +30,7 @@ export function clampColumnWidth(col: OptionalColumnKey, value: number): number 
 
 export function loadColumnConfig(): TableColumnConfig {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = getStoredPref(STORAGE_SUFFIX);
     if (!raw) return DEFAULT_COLUMN_CONFIG;
     const parsed = JSON.parse(raw) as Partial<TableColumnConfig>;
     return {
@@ -50,11 +51,7 @@ export function loadColumnConfig(): TableColumnConfig {
 }
 
 export function saveColumnConfig(config: TableColumnConfig): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-  } catch {
-    // Ignore storage quota / privacy errors.
-  }
+  setStoredPref(STORAGE_SUFFIX, JSON.stringify(config));
 }
 
 /**

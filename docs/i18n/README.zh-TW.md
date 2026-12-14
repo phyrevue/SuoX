@@ -19,12 +19,12 @@
 從 [GitHub Releases](https://github.com/phyrevue/SuoX/releases) 下載對應架構的 Linux 壓縮包。`linux-amd64` 適用於 x86-64，執行時需要 glibc 2.34 以上、GTK 3 與 WebKitGTK 4.1。各發行版套件名稱可參考 [Wails 的 Linux 相依性說明](https://v2.wails.io/docs/guides/linux-distro-support/)。
 
 ```sh
-tar -xzf SuoX-0.1.13-linux-amd64.tar.gz
-cd SuoX-0.1.13-linux-amd64
+tar -xzf SuoX-0.1.14-linux-amd64.tar.gz
+cd SuoX-0.1.14-linux-amd64
 ./suox
 ```
 
-從 TUU-SFTP 升級時，雙梭會沿用 `${XDG_CONFIG_HOME:-$HOME/.config}/tuu-sftp` 與原有的系統鑰匙圈項目，既有站台、密碼與傳輸紀錄均可直接保留。
+雙梭將設定與傳輸紀錄儲存於 `${XDG_CONFIG_HOME:-$HOME/.config}/suox`，憑證保存於系統鑰匙圈（`suox`），並於首次啟動時自動平滑遷移舊版設定、密碼與偏好設定。
 
 ### 應用程式內更新
 

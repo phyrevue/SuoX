@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/vfs"
 )
 
 type chunkCountFS struct {

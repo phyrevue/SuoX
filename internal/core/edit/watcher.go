@@ -22,8 +22,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"tuu-sftp/internal/core/transfer"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/transfer"
+	"suox/internal/core/vfs"
 )
 
 type EditEvent struct {
@@ -64,7 +64,7 @@ const (
 	editUploadBufSize   int   = 1024 * 1024
 	editProgressStep          = 200 * time.Millisecond
 
-	// Cache cleanup defaults for ~/.cache/tuu-sftp/edit/<sessionID>.
+	// Cache cleanup defaults for ~/.cache/suox/edit/<sessionID>.
 	DefaultCacheMaxAge   = 24 * time.Hour
 	DefaultCacheMaxBytes = 256 * 1024 * 1024 // 256 MiB
 	cacheRecentGrace     = 10 * time.Minute
@@ -132,12 +132,29 @@ type Manager struct {
 	pruneWG     sync.WaitGroup
 }
 
+func resolveAndMigrateEditCache(baseCacheDir string) string {
+	newRoot := filepath.Join(baseCacheDir, "suox", "edit")
+	if _, err := os.Stat(newRoot); err == nil {
+		return newRoot
+	}
+	legacyRoot := filepath.Join(baseCacheDir, "tuu-sftp", "edit")
+	if _, err := os.Stat(legacyRoot); err == nil {
+		if err := os.MkdirAll(filepath.Dir(newRoot), 0o700); err == nil {
+			if err := os.Rename(legacyRoot, newRoot); err == nil {
+				_ = os.Remove(filepath.Dir(legacyRoot))
+				return newRoot
+			}
+		}
+	}
+	return newRoot
+}
+
 func NewManager(cacheRoot string, resolve transfer.FSResolver, onEvent func(EditEvent)) *Manager {
 	if cacheRoot == "" {
 		if dir, err := os.UserCacheDir(); err == nil && dir != "" {
-			cacheRoot = filepath.Join(dir, "tuu-sftp", "edit")
+			cacheRoot = resolveAndMigrateEditCache(dir)
 		} else {
-			cacheRoot = filepath.Join(os.TempDir(), "tuu-sftp-edit")
+			cacheRoot = filepath.Join(os.TempDir(), "suox-edit")
 		}
 	}
 	return &Manager{

@@ -27,7 +27,7 @@ func Open(dbPath string) (*DB, error) {
 
 	pragmas := []string{
 		"PRAGMA journal_mode=WAL;",
-		"PRAGMA synchronous=FULL;",
+		"PRAGMA synchronous=NORMAL;",
 		"PRAGMA foreign_keys=ON;",
 		"PRAGMA busy_timeout=5000;",
 	}

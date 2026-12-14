@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"tuu-sftp/internal/core/store"
+	"suox/internal/core/store"
 )
 
 // ParseSSHConfig parses a standard ~/.ssh/config file into importable Site definitions.

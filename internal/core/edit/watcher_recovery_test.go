@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"tuu-sftp/internal/core/transfer"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/transfer"
+	"suox/internal/core/vfs"
 )
 
 func writeTestFile(t *testing.T, path, content string) {

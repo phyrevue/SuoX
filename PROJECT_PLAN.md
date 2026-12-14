@@ -192,7 +192,7 @@ Drag / Copy / Move (Source -> Target)
    * Generated purely in local memory (private key never touches local or remote disk).
    * Appended to the target's `~/.ssh/authorized_keys` with OpenSSH server-enforced restrictions:
      ```text
-     restrict,expiry-time="<YYYYMMDDHHMMSS>",command="..." ssh-ed25519 <PUBKEY> tuu-sftp-ephemeral-<taskID>-<expUnix>
+     restrict,expiry-time="<YYYYMMDDHHMMSS>",command="..." ssh-ed25519 <PUBKEY> suox-ephemeral-<taskID>-<expUnix>
      ```
      * `restrict`: disables port forwarding, X11, agent forwarding, and PTY allocation.
      * `expiry-time` (OpenSSH 7.7+): enforces automatic server-side expiration even if the client crashes or loses network connectivity mid-transfer.
@@ -200,8 +200,8 @@ Drag / Copy / Move (Source -> Target)
 3. **Dedicated Task SSH Client + Isolated Virtual SSH Agent**:
    * Each S2S task dials an isolated `*ssh.Client` on the initiating side, attaches a single-key in-memory virtual SSH Agent, and writes a strict OpenSSH-format temporary `UserKnownHostsFile` paired with `StrictHostKeyChecking=yes`.
 4. **Cleanup & Residual Sweeping**:
-   * On completion or cancellation, `defer` removes the tagged `tuu-sftp-ephemeral-<taskID>` entry, deletes the temporary `known_hosts`, and closes the dedicated SSH connection.
-   * On subsequent reconnects to a site, expired `tuu-sftp-ephemeral-*` lines are automatically swept.
+   * On completion or cancellation, `defer` removes the tagged `suox-ephemeral-<taskID>` entry, deletes the temporary `known_hosts`, and closes the dedicated SSH connection.
+   * On subsequent reconnects to a site, expired `suox-ephemeral-*` (and legacy `tuu-sftp-ephemeral-*`) lines are automatically swept.
 
 #### `rsync` Staging, Publishing, and Cross-Mode Switching
 

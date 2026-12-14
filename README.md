@@ -19,12 +19,12 @@ SuoX is a dual-pane SFTP/SSH desktop client. Each pane can open a local director
 Download the matching Linux tarball from [GitHub Releases](https://github.com/phyrevue/SuoX/releases). `linux-amd64` targets x86-64 and requires glibc 2.34+, GTK 3, and WebKitGTK 4.1 at runtime. Package names by distro are listed in the [Wails Linux dependencies guide](https://v2.wails.io/docs/guides/linux-distro-support/).
 
 ```sh
-tar -xzf SuoX-0.1.13-linux-amd64.tar.gz
-cd SuoX-0.1.13-linux-amd64
+tar -xzf SuoX-0.1.14-linux-amd64.tar.gz
+cd SuoX-0.1.14-linux-amd64
 ./suox
 ```
 
-When upgrading from TUU-SFTP, SuoX continues using `${XDG_CONFIG_HOME:-$HOME/.config}/tuu-sftp` and existing system keyring entries, keeping all saved sites, passwords, and transfer records intact.
+SuoX stores configuration and transfer history in `${XDG_CONFIG_HOME:-$HOME/.config}/suox` and credentials in the system keyring (`suox`), automatically migrating legacy profiles, passwords, and preferences on first launch.
 
 ### In-App Updates
 

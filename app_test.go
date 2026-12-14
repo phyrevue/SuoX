@@ -219,3 +219,48 @@ func TestReadFileTailCRAlignmentAndBoundarySplit(t *testing.T) {
 		t.Fatalf("unexpected CRLF part2: %+v", part2)
 	}
 }
+
+func TestResolveAndMigrateAppStorageFromLegacyDir(t *testing.T) {
+	cfgDir := t.TempDir()
+	legacyDir := filepath.Join(cfgDir, "tuu-sftp")
+	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"tuu-sftp.db":     "sqlite-main",
+		"tuu-sftp.db-wal": "sqlite-wal",
+		"tuu-sftp.db-shm": "sqlite-shm",
+		"vault.enc":       "encrypted-vault",
+	} {
+		if err := os.WriteFile(filepath.Join(legacyDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	appDir, dbPath := resolveAndMigrateAppStorage(cfgDir)
+	wantDir := filepath.Join(cfgDir, "suox")
+	wantDB := filepath.Join(wantDir, "suox.db")
+	if appDir != wantDir || dbPath != wantDB {
+		t.Fatalf("resolved = (%q, %q), want (%q, %q)", appDir, dbPath, wantDir, wantDB)
+	}
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("legacy dir should be migrated away, stat err=%v", err)
+	}
+	for name, want := range map[string]string{
+		"suox.db":     "sqlite-main",
+		"suox.db-wal": "sqlite-wal",
+		"suox.db-shm": "sqlite-shm",
+		"vault.enc":   "encrypted-vault",
+	} {
+		got, err := os.ReadFile(filepath.Join(wantDir, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("migrated %s = %q (err %v), want %q", name, string(got), err, want)
+		}
+	}
+
+	// Second call is idempotent.
+	appDir2, dbPath2 := resolveAndMigrateAppStorage(cfgDir)
+	if appDir2 != wantDir || dbPath2 != wantDB {
+		t.Fatalf("second resolve = (%q, %q), want (%q, %q)", appDir2, dbPath2, wantDir, wantDB)
+	}
+}

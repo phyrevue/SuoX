@@ -20,8 +20,8 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 func TestIsConnectionLostError(t *testing.T) {

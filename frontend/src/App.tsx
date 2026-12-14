@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api/bridge';
+import { getStoredPref, setStoredPref } from './utils/storage';
 import { COMPLETED_STATES, STOPPED_STATES } from './constants/states';
 import { FILE_ROW_HEIGHT } from './constants/ui';
 import { transferStore } from './state/transferStore';
@@ -93,18 +94,18 @@ export const App: React.FC = () => {
 
   const [sites, setSites] = useState<Site[]>([]);
   const [conflictPolicy, setConflictPolicy] = useState<ConflictPolicy>(() => {
-    const saved = localStorage.getItem('tuu-sftp-conflict-policy') as ConflictPolicy | null;
+    const saved = getStoredPref('conflict-policy') as ConflictPolicy | null;
     if (saved && ['resume', 'overwrite', 'skip', 'rename'].includes(saved)) return saved;
     return 'resume';
   });
   const [preferSnapshotDownload, setPreferSnapshotDownload] = useState(
-    () => localStorage.getItem('tuu-sftp-snapshot-downloads') !== '0',
+    () => getStoredPref('snapshot-downloads') !== '0',
   );
   const [fileClipboard, setFileClipboard] = useState<{ endpointId: string; paths: string[] } | null>(null);
   const [serverToServer, setServerToServer] = useState<ServerToServerPolicy>(() => {
-    const minBytes = Number(localStorage.getItem('tuu-sftp-s2s-min-bytes'));
+    const minBytes = Number(getStoredPref('s2s-min-bytes'));
     return {
-      disabled: localStorage.getItem('tuu-sftp-s2s-enabled') === '0',
+      disabled: getStoredPref('s2s-enabled') === '0',
       minBytes: Number.isSafeInteger(minBytes) && minBytes >= 0 ? minBytes : 0,
     };
   });
@@ -115,20 +116,20 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const [syncBrowsing, setSyncBrowsing] = useState(false);
-  const [vimMode, setVimMode] = useState(() => localStorage.getItem('tuu-sftp-vim-mode') === '1');
+  const [vimMode, setVimMode] = useState(() => getStoredPref('vim-mode') === '1');
   const [fontSize, setFontSize] = useState<number>(() => {
-    const raw = Number(localStorage.getItem('tuu-sftp-font-size'));
+    const raw = Number(getStoredPref('font-size'));
     if (Number.isFinite(raw) && raw >= MIN_FONT_SIZE && raw <= MAX_FONT_SIZE) return Math.round(raw);
     return DEFAULT_FONT_SIZE;
   });
-  const [editorCmd, setEditorCmd] = useState<string>(() => localStorage.getItem('tuu-sftp-editor-cmd') ?? '');
+  const [editorCmd, setEditorCmd] = useState<string>(() => getStoredPref('editor-cmd') ?? '');
   const [noExtEditorCmd, setNoExtEditorCmd] = useState<string>(
-    () => localStorage.getItem('tuu-sftp-noext-editor-cmd') ?? '',
+    () => getStoredPref('noext-editor-cmd') ?? '',
   );
   const [detectedEditors, setDetectedEditors] = useState<EditorCandidate[]>([]);
   const [columnConfig, setColumnConfig] = useState<TableColumnConfig>(() => loadColumnConfig());
   const [theme, setTheme] = useState<ThemeName>(() => {
-    const saved = localStorage.getItem('tuu-sftp-theme') as ThemeName | null;
+    const saved = getStoredPref('theme') as ThemeName | null;
     if (saved && ['dark', 'light', 'catppuccin', 'nord'].includes(saved)) return saved;
     return 'dark';
   });
@@ -181,38 +182,38 @@ export const App: React.FC = () => {
 
   // Apply theme attribute & Tailwind `dark` class cleanly for Light/Dark modes.
   useEffect(() => {
-    localStorage.setItem('tuu-sftp-theme', theme);
+    setStoredPref('theme', theme);
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.classList.toggle('dark', theme !== 'light');
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem('tuu-sftp-conflict-policy', conflictPolicy);
+    setStoredPref('conflict-policy', conflictPolicy);
   }, [conflictPolicy]);
 
   useEffect(() => {
-    localStorage.setItem('tuu-sftp-snapshot-downloads', preferSnapshotDownload ? '1' : '0');
+    setStoredPref('snapshot-downloads', preferSnapshotDownload ? '1' : '0');
   }, [preferSnapshotDownload]);
 
   useEffect(() => {
-    localStorage.setItem('tuu-sftp-s2s-enabled', serverToServer.disabled ? '0' : '1');
-    localStorage.setItem('tuu-sftp-s2s-min-bytes', String(serverToServer.minBytes));
+    setStoredPref('s2s-enabled', serverToServer.disabled ? '0' : '1');
+    setStoredPref('s2s-min-bytes', String(serverToServer.minBytes));
   }, [serverToServer]);
 
   useEffect(() => {
-    localStorage.setItem('tuu-sftp-vim-mode', vimMode ? '1' : '0');
+    setStoredPref('vim-mode', vimMode ? '1' : '0');
   }, [vimMode]);
 
   useEffect(() => {
-    localStorage.setItem('tuu-sftp-font-size', String(fontSize));
+    setStoredPref('font-size', String(fontSize));
   }, [fontSize]);
 
   useEffect(() => {
-    localStorage.setItem('tuu-sftp-editor-cmd', editorCmd);
+    setStoredPref('editor-cmd', editorCmd);
   }, [editorCmd]);
 
   useEffect(() => {
-    localStorage.setItem('tuu-sftp-noext-editor-cmd', noExtEditorCmd);
+    setStoredPref('noext-editor-cmd', noExtEditorCmd);
   }, [noExtEditorCmd]);
 
   useEffect(() => {

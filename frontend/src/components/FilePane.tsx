@@ -371,7 +371,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
       setDragOver(false);
       setDropRowPath(null);
       handlers.onDragEndCrossPane();
-      const raw = e.dataTransfer.getData('application/x-tuu-sftp');
+      const raw = e.dataTransfer.getData('application/x-suox');
       if (!raw) return;
       try {
         const payload = JSON.parse(raw) as DragPayload;
@@ -389,7 +389,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
   );
 
   const handlePaneDragOver = useCallback((e: React.DragEvent, targetDir?: string) => {
-    if (!e.dataTransfer.types.includes('application/x-tuu-sftp')) return;
+    if (!e.dataTransfer.types.includes('application/x-suox')) return;
     e.preventDefault();
     if (targetDir !== undefined) {
       e.stopPropagation();
@@ -463,7 +463,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
         const entries = sel.has(entry.path) && selEntries.length > 0 ? selEntries : [entry];
         const paths = entries.map((item) => item.path);
         const payload: DragPayload = { fromPane: side, endpointId: cur.endpointId, paths };
-        e.dataTransfer.setData('application/x-tuu-sftp', JSON.stringify(payload));
+        e.dataTransfer.setData('application/x-suox', JSON.stringify(payload));
         e.dataTransfer.effectAllowed = 'copy';
         handlers.onDragStartCrossPane(cur.endpointId, entries);
       },

@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 // mockFS wraps LocalFS to simulate SFTP-only servers, missing PosixRename, EXDEV->SSH_FX_FAILURE, etc.

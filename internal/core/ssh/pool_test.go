@@ -11,7 +11,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
-	"tuu-sftp/internal/core/store"
+	"suox/internal/core/store"
 )
 
 // startTestSSHServer runs an in-process SSH server with password auth and the

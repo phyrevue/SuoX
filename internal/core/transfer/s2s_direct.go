@@ -17,10 +17,10 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
-	"tuu-sftp/internal/core/auth"
-	sshpool "tuu-sftp/internal/core/ssh"
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/auth"
+	sshpool "suox/internal/core/ssh"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 // RsyncProgress represents a parsed progress line from `rsync --info=progress2`.

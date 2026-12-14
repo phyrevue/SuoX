@@ -19,12 +19,12 @@ SuoX は 2 ペイン構成の SFTP/SSH デスクトップクライアントで�
 [GitHub Releases](https://github.com/phyrevue/SuoX/releases) から該当アーキテクチャのアーカイブをダウンロードしてください。`linux-amd64` は x86-64 向けで、実行時に glibc 2.34+、GTK 3、WebKitGTK 4.1 が必要です（ディストリビューション別パッケージ名は [Wails Linux 依存関係ガイド](https://v2.wails.io/docs/guides/linux-distro-support/) を参照）。
 
 ```sh
-tar -xzf SuoX-0.1.13-linux-amd64.tar.gz
-cd SuoX-0.1.13-linux-amd64
+tar -xzf SuoX-0.1.14-linux-amd64.tar.gz
+cd SuoX-0.1.14-linux-amd64
 ./suox
 ```
 
-TUU-SFTP からのアップグレード時は `${XDG_CONFIG_HOME:-$HOME/.config}/tuu-sftp` と既存のキーリング項目をそのまま引き継ぎます。
+SuoX は設定と転送履歴を `${XDG_CONFIG_HOME:-$HOME/.config}/suox`、認証情報をシステムキーリング（`suox`）に保存し、初回起動時に旧バージョンの設定・パスワード・環境設定を自動で引き継ぎます。
 
 ### アプリ内アップデート
 

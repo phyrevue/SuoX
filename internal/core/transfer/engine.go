@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 const (
@@ -240,26 +240,33 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 		item = fastItem
 	}
 
+	wasPending := item.State == store.StatePending
+
 	// Ensure target parent directory exists.
-	if err := dstFS.MkdirAll(ctx, dstFS.Dir(item.DstPath)); err != nil {
-		return e.failItem(item, fmt.Errorf("create target dir: %w", err))
+	parentDir := dstFS.Dir(item.DstPath)
+	if !isCreatedDir(ctx, dstFS.CleanPath(parentDir)) {
+		if err := dstFS.MkdirAll(ctx, parentDir); err != nil {
+			return e.failItem(item, fmt.Errorf("create target dir: %w", err))
+		}
 	}
 
 	// Check conflict policy if official destination already exists and we are starting fresh.
-	if item.CommittedOffset == 0 && item.State == store.StatePending {
-		if _, err := dstFS.Stat(ctx, item.DstPath); err == nil {
-			switch item.ConflictPolicy {
-			case store.ConflictSkip:
-				return e.finishSkipped(ctx, task, dstFS, item)
-			case store.ConflictRename:
-				item.DstPath = e.findAvailableName(ctx, dstFS, item.DstPath)
-				relayStageFile = dstFS.Join(dstFS.Dir(item.DstPath), fmt.Sprintf("%s.tuu-part.%s", dstFS.Base(item.DstPath), item.ID))
-				s2sStageFile = dstFS.Join(s2sStageDir, dstFS.Base(item.DstPath))
-				item.StagePath = relayStageFile
-				if useS2S {
-					item.StagePath = s2sStageFile
+	if item.CommittedOffset == 0 && wasPending {
+		if item.ConflictPolicy == store.ConflictSkip || item.ConflictPolicy == store.ConflictRename {
+			if _, err := dstFS.Stat(ctx, item.DstPath); err == nil {
+				switch item.ConflictPolicy {
+				case store.ConflictSkip:
+					return e.finishSkipped(ctx, task, dstFS, item)
+				case store.ConflictRename:
+					item.DstPath = e.findAvailableName(ctx, dstFS, item.DstPath)
+					relayStageFile = dstFS.Join(dstFS.Dir(item.DstPath), fmt.Sprintf("%s.tuu-part.%s", dstFS.Base(item.DstPath), item.ID))
+					s2sStageFile = dstFS.Join(s2sStageDir, dstFS.Base(item.DstPath))
+					item.StagePath = relayStageFile
+					if useS2S {
+						item.StagePath = s2sStageFile
+					}
+					_ = e.db.UpsertItem(item)
 				}
-				_ = e.db.UpsertItem(item)
 			}
 		}
 	}
@@ -280,14 +287,20 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 		return e.failItem(item, err)
 	}
 
+	fastSmallCopy := task.Kind == store.TaskCopy && task.IsDir && e.Faults == nil && !useS2S &&
+		item.RouteMode != store.RouteSameHostCopy && wasPending && item.CommittedOffset == 0 &&
+		srcEntry.Size <= e.effectiveChunkSize()
+
 	// Transfer phase: S2S rsync into exclusive staging path (with automatic single-file fallback to Relay)
 	// OR server-side copy OR concurrent chunked writes with contiguous committed_offset watermark.
 	var streamDigest string
 	if item.State != store.StateVerifying {
 		item.State = store.StateTransferring
 		item.ErrorMsg = ""
-		if err := e.db.UpsertItem(item); err != nil {
-			return item, err
+		if !fastSmallCopy {
+			if err := e.db.UpsertItem(item); err != nil {
+				return item, err
+			}
 		}
 
 		if useS2S {
@@ -341,7 +354,7 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 					Message:          item.ErrorMsg,
 				})
 				useS2S = false
-				item, streamDigest, err = e.transferChunks(ctx, task, srcFS, dstFS, item, os.FileMode(srcEntry.Mode).Perm())
+				item, streamDigest, err = e.transferChunks(ctx, task, srcFS, dstFS, item, os.FileMode(srcEntry.Mode).Perm(), false, false)
 				if err != nil {
 					if errors.Is(err, context.Canceled) {
 						return item, err
@@ -360,7 +373,8 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 			if task.Kind == store.TaskCopy && (item.RouteMode == store.RouteSameHostCopy || serverCopyStageDir(dstFS, item) != "") {
 				item, streamDigest, err = e.transferSameServerCopy(ctx, task, srcFS, dstFS, item, relayStageFile, mode)
 			} else {
-				item, streamDigest, err = e.transferChunks(ctx, task, srcFS, dstFS, item, mode.Perm())
+				freshStage := wasPending && item.CommittedOffset == 0
+				item, streamDigest, err = e.transferChunks(ctx, task, srcFS, dstFS, item, mode.Perm(), freshStage, fastSmallCopy)
 			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
@@ -375,8 +389,10 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 
 	// Pre-commit integrity verification phase.
 	item.State = store.StateVerifying
-	if err := e.db.UpsertItem(item); err != nil {
-		return item, err
+	if !fastSmallCopy {
+		if err := e.db.UpsertItem(item); err != nil {
+			return item, err
+		}
 	}
 	if agg := progressAggregatorFromContext(ctx); agg != nil {
 		agg.UpdateItem(item.ID, item.SourceSize, item.RouteMode, store.StateTransferring)
@@ -459,7 +475,7 @@ func (e *Engine) ExecuteItemWithS2S(ctx context.Context, task store.TransferTask
 	} else if dir := serverCopyStageDir(dstFS, item); dir != "" {
 		stageDir = dir
 	}
-	return e.commitVerified(ctx, task, srcEp, dstEp, item, verifyMode, expectedDigest, stageDir)
+	return e.commitVerifiedWithOpts(ctx, task, srcEp, dstEp, item, verifyMode, expectedDigest, stageDir, fastSmallCopy)
 }
 
 func (e *Engine) captureSourceSnapshot(ctx context.Context, fs vfs.FileSystem, item *store.TransferItem, entry vfs.Entry, useS2S, rsyncCopy, sameHostCopy, skipPreSample bool) error {
@@ -564,12 +580,20 @@ func (e *Engine) matchesCommitEvidence(ctx context.Context, fs vfs.FileSystem, f
 }
 
 func (e *Engine) commitVerified(ctx context.Context, task store.TransferTask, srcEp, dstEp EndpointInfo, item store.TransferItem, mode store.VerifyMode, evidence, stageDir string) (store.TransferItem, error) {
+	return e.commitVerifiedWithOpts(ctx, task, srcEp, dstEp, item, mode, evidence, stageDir, false)
+}
+
+func (e *Engine) commitVerifiedWithOpts(ctx context.Context, task store.TransferTask, srcEp, dstEp EndpointInfo, item store.TransferItem, mode store.VerifyMode, evidence, stageDir string, skipCommittingPersist bool) (store.TransferItem, error) {
 	// Persist committing intent and verification evidence before publishing.
+	// Small directory copies (where the source is untouched) can skip the
+	// intermediate committing write and persist directly upon completion.
 	item.VerifyMode = mode
 	item.ExpectedDigest = evidence
 	item.State = store.StateCommitting
-	if err := e.db.UpsertItem(item); err != nil {
-		return item, err
+	if !skipCommittingPersist {
+		if err := e.db.UpsertItem(item); err != nil {
+			return item, err
+		}
 	}
 
 	res, cerr := e.recoverOrCommit(ctx, task, srcEp, dstEp, item, true)
@@ -670,27 +694,32 @@ func (e *Engine) transferChunks(
 	srcFS, dstFS vfs.FileSystem,
 	item store.TransferItem,
 	perm os.FileMode,
+	freshStage bool,
+	fastSmallCopy bool,
 ) (store.TransferItem, string, error) {
 	// Reconcile persisted committed_offset against actual remote stage file size (including startOffset == 0).
+	// Fresh pending items have a unique item.ID staging path and can skip the initial Stat RTT.
 	startOffset := item.CommittedOffset
-	if st, err := dstFS.Stat(ctx, item.StagePath); err == nil {
-		if st.Size < startOffset {
-			// Stage file externally truncated below committed_offset: restart cleanly from 0.
+	if !freshStage || startOffset > 0 {
+		if st, err := dstFS.Stat(ctx, item.StagePath); err == nil {
+			if st.Size < startOffset {
+				// Stage file externally truncated below committed_offset: restart cleanly from 0.
+				startOffset = 0
+				item.CommittedOffset = 0
+				_ = dstFS.Truncate(ctx, item.StagePath, 0)
+				_ = e.db.UpsertItem(item)
+			} else if st.Size > startOffset {
+				// Truncate out-of-order tail written past the contiguous watermark before resuming.
+				if err := dstFS.Truncate(ctx, item.StagePath, startOffset); err != nil {
+					return item, "", fmt.Errorf("truncate stage to committed offset %d: %w", startOffset, err)
+				}
+			}
+		} else if startOffset > 0 {
+			// Stage file missing despite committed_offset > 0: restart cleanly from 0.
 			startOffset = 0
 			item.CommittedOffset = 0
-			_ = dstFS.Truncate(ctx, item.StagePath, 0)
 			_ = e.db.UpsertItem(item)
-		} else if st.Size > startOffset {
-			// Truncate out-of-order tail written past the contiguous watermark before resuming.
-			if err := dstFS.Truncate(ctx, item.StagePath, startOffset); err != nil {
-				return item, "", fmt.Errorf("truncate stage to committed offset %d: %w", startOffset, err)
-			}
 		}
-	} else if startOffset > 0 {
-		// Stage file missing despite committed_offset > 0: restart cleanly from 0.
-		startOffset = 0
-		item.CommittedOffset = 0
-		_ = e.db.UpsertItem(item)
 	}
 
 	wFile, err := dstFS.OpenWriteAt(ctx, item.StagePath, perm)
@@ -699,10 +728,15 @@ func (e *Engine) transferChunks(
 	}
 
 	if item.SourceSize == 0 {
-		_ = wFile.Sync()
+		if !fastSmallCopy || dstFS.Kind() != vfs.EndpointLocal {
+			_ = wFile.Sync()
+		}
 		_ = wFile.Close()
 		item.CommittedOffset = 0
 		emptySum := sha256.Sum256(nil)
+		if fastSmallCopy {
+			return item, hex.EncodeToString(emptySum[:]), nil
+		}
 		return item, hex.EncodeToString(emptySum[:]), e.db.UpsertItem(item)
 	}
 
@@ -729,8 +763,10 @@ func (e *Engine) transferChunks(
 	if remaining <= chunkSize {
 		buf := make([]byte, remaining)
 		n, rerr := io.ReadFull(rFile, buf)
-		_ = rFile.Close()
-		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+		if rerr == nil || errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF) {
+			asyncCloseOrSync(ctx, rFile)
+		} else {
+			_ = rFile.Close()
 			_ = wFile.Close()
 			return item, "", fmt.Errorf("read source at %d: %w", startOffset, rerr)
 		}
@@ -754,10 +790,15 @@ func (e *Engine) transferChunks(
 				}
 			}
 		}
-		syncErr := wFile.Sync()
+		var syncErr error
+		if !fastSmallCopy || dstFS.Kind() != vfs.EndpointLocal {
+			syncErr = wFile.Sync()
+		}
 		closeErr := wFile.Close()
 		item.CommittedOffset = finalCommitted
-		_ = e.db.UpsertItem(item)
+		if !fastSmallCopy {
+			_ = e.db.UpsertItem(item)
+		}
 		if agg != nil {
 			agg.UpdateItem(item.ID, finalCommitted, item.RouteMode, store.StateTransferring)
 		} else {
@@ -945,6 +986,17 @@ func (e *Engine) transferChunks(
 func (e *Engine) recoverOrCommit(ctx context.Context, task store.TransferTask, srcEp, dstEp EndpointInfo, item store.TransferItem, justVerified bool) (store.TransferItem, error) {
 	dstFS := dstEp.FS
 
+	// Fast 1-RTT publish for freshly verified overwrite/resume items when POSIX
+	// AtomicReplace is supported: skips redundant Stat(stage) + Stat(dst) + Lstat(dst).
+	if justVerified && e.Faults == nil && item.BackupPath == "" &&
+		(item.ConflictPolicy == store.ConflictOverwrite || item.ConflictPolicy == store.ConflictResume) {
+		if err := dstFS.AtomicReplace(ctx, item.StagePath, item.DstPath); err == nil {
+			return e.finalizeCommitted(ctx, task, srcEp, dstEp, item)
+		} else if !errors.Is(err, vfs.ErrUnsupported) {
+			return e.failItem(item, fmt.Errorf("atomic replace target: %w", err))
+		}
+	}
+
 	stEntry, stageErr := dstFS.Stat(ctx, item.StagePath)
 	if stageErr != nil && !errors.Is(stageErr, vfs.ErrNotFound) {
 		return e.failItem(item, fmt.Errorf("stat stage before commit: %w", stageErr))
@@ -1008,7 +1060,7 @@ func (e *Engine) recoverOrCommit(ctx context.Context, task store.TransferTask, s
 	}
 
 	// Publish stage -> dstPath (re-checking conflict policy live at publish time).
-	if err := e.publishStageFile(ctx, dstFS, &item); err != nil {
+	if err := e.publishStageFile(ctx, dstFS, &item, dstExists); err != nil {
 		if errors.Is(err, errSkippedTargetExists) {
 			return e.finishSkipped(ctx, task, dstFS, item)
 		}
@@ -1024,10 +1076,7 @@ func (e *Engine) recoverOrCommit(ctx context.Context, task store.TransferTask, s
 	return e.finalizeCommitted(ctx, task, srcEp, dstEp, item)
 }
 
-func (e *Engine) publishStageFile(ctx context.Context, dstFS vfs.FileSystem, item *store.TransferItem) error {
-	_, dstStatErr := dstFS.Stat(ctx, item.DstPath)
-	dstExists := dstStatErr == nil
-
+func (e *Engine) publishStageFile(ctx context.Context, dstFS vfs.FileSystem, item *store.TransferItem, dstExists bool) error {
 	// Strict ConflictSkip: NEVER overwrite a destination file that appeared during transfer.
 	if item.ConflictPolicy == store.ConflictSkip {
 		if dstExists {
@@ -1136,7 +1185,11 @@ func (e *Engine) finishSkipped(ctx context.Context, task store.TransferTask, dst
 func (e *Engine) finalizeCommitted(ctx context.Context, task store.TransferTask, srcEp, dstEp EndpointInfo, item store.TransferItem) (store.TransferItem, error) {
 	if task.Kind == store.TaskCopy {
 		item.State = store.StateDone
-		if err := e.db.UpsertItem(item); err != nil {
+		if batcher := itemBatcherFromContext(ctx); batcher != nil && e.Faults == nil {
+			if err := batcher.Add(item); err != nil {
+				return item, err
+			}
+		} else if err := e.db.UpsertItem(item); err != nil {
 			return item, err
 		}
 		e.cleanupBackupBestEffort(ctx, dstEp.FS, item.BackupPath)

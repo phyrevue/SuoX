@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"sort"
@@ -13,8 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 // S2SProvider decouples Queue from live SSH sessions so Phase 2 routing and concurrency can be tested cleanly.
@@ -24,13 +25,157 @@ type S2SProvider interface {
 }
 
 const (
-	defaultDirTransferWorkers = 6
-	sameServerCopyWorkers     = 4
-	taskProgressEmitInterval  = 150 * time.Millisecond
-	taskDBPersistInterval     = 250 * time.Millisecond
+	defaultDirTransferWorkers    = 6
+	smallFileDirTransferWorkers  = 16
+	smallFileSizeThreshold       = 256 * 1024
+	smallFileConcurrencyMinCount = 16
+	sameServerCopyWorkers        = 4
+	taskProgressEmitInterval     = 150 * time.Millisecond
+	taskDBPersistInterval        = 250 * time.Millisecond
+	itemBatchFlushCount          = 32
 )
 
 type progressAggregatorKey struct{}
+type createdDirsKey struct{}
+type itemBatcherKey struct{}
+type asyncCloserKey struct{}
+
+// createdDirSet records destination directories already ensured in Phase 1 of
+// a directory transfer so file workers can skip redundant MkdirAll round-trips.
+type createdDirSet map[string]struct{}
+
+func withCreatedDirs(ctx context.Context, dirs createdDirSet) context.Context {
+	if len(dirs) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, createdDirsKey{}, dirs)
+}
+
+func isCreatedDir(ctx context.Context, cleanDir string) bool {
+	if ctx == nil || cleanDir == "" {
+		return false
+	}
+	dirs, _ := ctx.Value(createdDirsKey{}).(createdDirSet)
+	if len(dirs) == 0 {
+		return false
+	}
+	_, ok := dirs[cleanDir]
+	return ok
+}
+
+// itemBatchWriter coalesces completed small-file item updates inside a
+// directory copy into batched SQLite transactions.
+type itemBatchWriter struct {
+	db      *store.DB
+	mu      sync.Mutex
+	pending []store.TransferItem
+}
+
+func newItemBatchWriter(db *store.DB) *itemBatchWriter {
+	return &itemBatchWriter{db: db}
+}
+
+func withItemBatcher(ctx context.Context, b *itemBatchWriter) context.Context {
+	if b == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, itemBatcherKey{}, b)
+}
+
+func itemBatcherFromContext(ctx context.Context) *itemBatchWriter {
+	if ctx == nil {
+		return nil
+	}
+	b, _ := ctx.Value(itemBatcherKey{}).(*itemBatchWriter)
+	return b
+}
+
+func (b *itemBatchWriter) Add(item store.TransferItem) error {
+	b.mu.Lock()
+	b.pending = append(b.pending, item)
+	if len(b.pending) < itemBatchFlushCount {
+		b.mu.Unlock()
+		return nil
+	}
+	batch := b.pending
+	b.pending = nil
+	b.mu.Unlock()
+	return b.db.UpsertItemsBatch(batch)
+}
+
+func (b *itemBatchWriter) Flush() error {
+	b.mu.Lock()
+	batch := b.pending
+	b.pending = nil
+	b.mu.Unlock()
+	if len(batch) == 0 {
+		return nil
+	}
+	return b.db.UpsertItemsBatch(batch)
+}
+
+func (b *itemBatchWriter) FlushWithTask(task store.TransferTask) error {
+	b.mu.Lock()
+	batch := b.pending
+	b.pending = nil
+	b.mu.Unlock()
+	if len(batch) == 0 {
+		return b.db.UpdateTask(task)
+	}
+	return b.db.UpsertItemsAndTask(task, batch)
+}
+
+// asyncCloser lets directory workers close finished SFTP file handles without
+// blocking on the SSH_FXP_CLOSE RTT, while ensuring every handle finishes
+// closing before the task returns.
+type asyncCloser struct {
+	wg  sync.WaitGroup
+	sem chan struct{}
+}
+
+func newAsyncCloser(limit int) *asyncCloser {
+	if limit <= 0 {
+		limit = 32
+	}
+	return &asyncCloser{sem: make(chan struct{}, limit)}
+}
+
+func withAsyncCloser(ctx context.Context, c *asyncCloser) context.Context {
+	if c == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, asyncCloserKey{}, c)
+}
+
+func asyncCloseOrSync(ctx context.Context, closer io.Closer) {
+	if closer == nil {
+		return
+	}
+	if ctx != nil {
+		if ac, ok := ctx.Value(asyncCloserKey{}).(*asyncCloser); ok && ac != nil {
+			select {
+			case ac.sem <- struct{}{}:
+				ac.wg.Add(1)
+				go func() {
+					defer func() {
+						<-ac.sem
+						ac.wg.Done()
+					}()
+					_ = closer.Close()
+				}()
+				return
+			default:
+			}
+		}
+	}
+	_ = closer.Close()
+}
+
+func (c *asyncCloser) Wait() {
+	if c != nil {
+		c.wg.Wait()
+	}
+}
 
 // taskProgressAggregator combines concurrent per-file byte progress inside a
 // directory transfer into monotonic task-level ProgressEvents and aggregate speed.
@@ -867,6 +1012,7 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 			}
 		}
 
+		createdDirs := make(createdDirSet, len(dirItems))
 		for _, dirIt := range dirItems {
 			if ctx.Err() != nil {
 				if q.getStopReason(taskID) == store.StateCanceled {
@@ -903,127 +1049,197 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 			case store.StateCompletedSourceRetain:
 				hasRetained = true
 				allDoneClean = false
+				if !updatedDir.Skipped {
+					createdDirs[updatedDir.DstPath] = struct{}{}
+				}
 			case store.StateCompletedSourceChanged:
 				hasChanged = true
 				allDoneClean = false
 			case store.StateDone:
+				if !updatedDir.Skipped {
+					createdDirs[updatedDir.DstPath] = struct{}{}
+				}
 			default:
 				allDoneClean = false
 			}
 		}
 
 		if len(fileItems) > 0 {
-			workers := q.FileWorkers
-			if workers <= 0 {
-				if task.RouteMode == store.RouteSameHostCopy {
-					workers = sameServerCopyWorkers
-				} else {
-					workers = defaultDirTransferWorkers
-				}
-			}
-			workers = min(workers, len(fileItems))
-
 			agg := newTaskProgressAggregator(task.ID, task.RouteMode, task.TotalBytes, doneBytes, q.onEvent)
 			runCtx, cancelRun := context.WithCancel(ctx)
 			defer cancelRun()
-			workerCtx := withProgressAggregator(runCtx, agg)
-
-			jobs := make(chan store.TransferItem, len(fileItems))
-			for _, f := range fileItems {
-				jobs <- f
-			}
-			close(jobs)
-
 			var resMu sync.Mutex
-			var firstErr error
-			var fallbackToSFTP bool
-			var inFlightPausedBytes int64
-			lastDBPersist := time.Now()
-			var wg sync.WaitGroup
-			for w := 0; w < workers; w++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					for it := range jobs {
-						if runCtx.Err() != nil {
-							return
-						}
-						resMu.Lock()
-						if fallbackToSFTP && it.RouteMode == store.RouteSameHostCopy && !isCommitPhase(it.State) {
-							it.RouteMode = store.RouteSFTP
-						}
-						taskSnapshot := task
-						resMu.Unlock()
 
-						updated, execErr := q.engine.ExecuteItemWithS2S(workerCtx, taskSnapshot, it, nil)
-						resMu.Lock()
-						if updated.RouteMode == store.RouteSFTP && task.RouteMode == store.RouteSameHostCopy {
-							fallbackToSFTP = true
-							task.RouteMode = store.RouteSFTP
-						}
-						if execErr != nil {
-							agg.ClearItem(it.ID)
-							if firstErr == nil {
-								firstErr = execErr
-								cancelRun()
-							}
-							if errors.Is(execErr, context.Canceled) {
-								if !isCommitPhase(updated.State) && q.getStopReason(taskID) != store.StateCanceled {
-									updated.State = store.StatePaused
-									_ = q.db.UpsertItem(updated)
-								}
-							}
-							inFlightPausedBytes += updated.CommittedOffset
-							resMu.Unlock()
-							return
-						}
-						if task.SnapshotDownload {
-							task.TotalBytes += updated.SourceSize - it.SourceSize
-						}
-						if !updated.Skipped {
-							doneBytes += updated.SourceSize
-						}
-						switch updated.State {
-						case store.StateCompletedSourceRetain:
-							hasRetained = true
-							allDoneClean = false
-						case store.StateCompletedSourceChanged:
-							hasChanged = true
-							allDoneClean = false
-						case store.StateDone:
-						default:
-							allDoneClean = false
-						}
-						task.TransferredBytes = doneBytes
-						agg.FinishItem(it.ID, updated.SourceSize, updated.Skipped, task.RouteMode)
-						if time.Since(lastDBPersist) >= taskDBPersistInterval {
-							_ = q.db.UpdateTask(task)
-							lastDBPersist = time.Now()
-						}
-						resMu.Unlock()
+			bundleCtx := withProgressAggregator(runCtx, agg)
+			bundleCtx = withCreatedDirs(bundleCtx, createdDirs)
+			remainingFiles, bundleErr := q.tryRunSmallFileBundles(bundleCtx, task, fileItems, agg, func(completed []store.TransferItem, totalDelta int64) {
+				resMu.Lock()
+				task.TotalBytes += totalDelta
+				for _, c := range completed {
+					if !c.Skipped {
+						doneBytes += c.SourceSize
 					}
-				}()
-			}
-			wg.Wait()
-
-			if firstErr != nil {
-				if errors.Is(firstErr, context.Canceled) {
+				}
+				task.TransferredBytes = doneBytes
+				_ = q.db.UpsertItemsAndTask(task, completed)
+				resMu.Unlock()
+			})
+			if bundleErr != nil {
+				if errors.Is(bundleErr, context.Canceled) {
 					if q.getStopReason(taskID) == store.StateCanceled {
 						_ = q.markTaskCanceled(task)
 					} else {
 						task.State = store.StatePaused
-						task.TransferredBytes = doneBytes + inFlightPausedBytes
+						task.TransferredBytes = doneBytes
 						_ = q.db.UpdateTask(task)
 						q.emitTaskState(task)
 					}
 					return
 				}
 				task.State = store.StateFailed
-				task.ErrorMsg = firstErr.Error()
-				task.TransferredBytes = doneBytes + inFlightPausedBytes
+				task.ErrorMsg = bundleErr.Error()
+				task.TransferredBytes = doneBytes
 				_ = q.db.UpdateTask(task)
 				q.emitTaskState(task)
 				return
+			}
+			fileItems = remainingFiles
+
+			if len(fileItems) > 0 {
+				workers := q.FileWorkers
+				if workers <= 0 {
+					if task.RouteMode == store.RouteSameHostCopy {
+						workers = sameServerCopyWorkers
+					} else {
+						smallCount := 0
+						for _, f := range fileItems {
+							if f.SourceSize <= smallFileSizeThreshold {
+								smallCount++
+							}
+						}
+						if smallCount >= smallFileConcurrencyMinCount {
+							workers = smallFileDirTransferWorkers
+						} else {
+							workers = defaultDirTransferWorkers
+						}
+					}
+				}
+				workers = min(workers, len(fileItems))
+
+				var batcher *itemBatchWriter
+				if task.Kind == store.TaskCopy && q.engine.Faults == nil {
+					batcher = newItemBatchWriter(q.db)
+				}
+				closer := newAsyncCloser(max(workers*2, 32))
+				workerCtx := withProgressAggregator(runCtx, agg)
+				workerCtx = withCreatedDirs(workerCtx, createdDirs)
+				workerCtx = withItemBatcher(workerCtx, batcher)
+				workerCtx = withAsyncCloser(workerCtx, closer)
+
+				jobs := make(chan store.TransferItem, len(fileItems))
+				for _, f := range fileItems {
+					jobs <- f
+				}
+				close(jobs)
+
+				var firstErr error
+				var fallbackToSFTP bool
+				var inFlightPausedBytes int64
+				lastDBPersist := time.Now()
+				var wg sync.WaitGroup
+				for w := 0; w < workers; w++ {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						for it := range jobs {
+							if runCtx.Err() != nil {
+								return
+							}
+							resMu.Lock()
+							if fallbackToSFTP && it.RouteMode == store.RouteSameHostCopy && !isCommitPhase(it.State) {
+								it.RouteMode = store.RouteSFTP
+							}
+							taskSnapshot := task
+							resMu.Unlock()
+
+							updated, execErr := q.engine.ExecuteItemWithS2S(workerCtx, taskSnapshot, it, nil)
+							resMu.Lock()
+							if updated.RouteMode == store.RouteSFTP && task.RouteMode == store.RouteSameHostCopy {
+								fallbackToSFTP = true
+								task.RouteMode = store.RouteSFTP
+							}
+							if execErr != nil {
+								agg.ClearItem(it.ID)
+								if firstErr == nil {
+									firstErr = execErr
+									cancelRun()
+								}
+								if errors.Is(execErr, context.Canceled) {
+									if !isCommitPhase(updated.State) && q.getStopReason(taskID) != store.StateCanceled {
+										updated.State = store.StatePaused
+										_ = q.db.UpsertItem(updated)
+									}
+								}
+								inFlightPausedBytes += updated.CommittedOffset
+								resMu.Unlock()
+								return
+							}
+							if task.SnapshotDownload {
+								task.TotalBytes += updated.SourceSize - it.SourceSize
+							}
+							if !updated.Skipped {
+								doneBytes += updated.SourceSize
+							}
+							switch updated.State {
+							case store.StateCompletedSourceRetain:
+								hasRetained = true
+								allDoneClean = false
+							case store.StateCompletedSourceChanged:
+								hasChanged = true
+								allDoneClean = false
+							case store.StateDone:
+							default:
+								allDoneClean = false
+							}
+							task.TransferredBytes = doneBytes
+							agg.FinishItem(it.ID, updated.SourceSize, updated.Skipped, task.RouteMode)
+							if time.Since(lastDBPersist) >= taskDBPersistInterval {
+								if batcher != nil {
+									_ = batcher.FlushWithTask(task)
+								} else {
+									_ = q.db.UpdateTask(task)
+								}
+								lastDBPersist = time.Now()
+							}
+							resMu.Unlock()
+						}
+					}()
+				}
+				wg.Wait()
+				closer.Wait()
+				if batcher != nil {
+					_ = batcher.Flush()
+				}
+
+				if firstErr != nil {
+					if errors.Is(firstErr, context.Canceled) {
+						if q.getStopReason(taskID) == store.StateCanceled {
+							_ = q.markTaskCanceled(task)
+						} else {
+							task.State = store.StatePaused
+							task.TransferredBytes = doneBytes + inFlightPausedBytes
+							_ = q.db.UpdateTask(task)
+							q.emitTaskState(task)
+						}
+						return
+					}
+					task.State = store.StateFailed
+					task.ErrorMsg = firstErr.Error()
+					task.TransferredBytes = doneBytes + inFlightPausedBytes
+					_ = q.db.UpdateTask(task)
+					q.emitTaskState(task)
+					return
+				}
 			}
 		}
 

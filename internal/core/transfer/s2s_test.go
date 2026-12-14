@@ -19,9 +19,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	sshpool "tuu-sftp/internal/core/ssh"
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	sshpool "suox/internal/core/ssh"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 func TestFormatKnownHostLine(t *testing.T) {

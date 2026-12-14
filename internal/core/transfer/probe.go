@@ -8,9 +8,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"tuu-sftp/internal/core/auth"
-	sshpool "tuu-sftp/internal/core/ssh"
-	"tuu-sftp/internal/core/store"
+	"suox/internal/core/auth"
+	sshpool "suox/internal/core/ssh"
+	"suox/internal/core/store"
 )
 
 // S2SEndpointCaps captures all prerequisites needed to evaluate S2S eligibility without side effects.

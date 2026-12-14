@@ -297,6 +297,51 @@ func (d *DB) UpsertItem(item TransferItem) error {
 	return upsertItem(d.sql, item)
 }
 
+// UpsertItemsBatch persists multiple transfer items in a single SQLite transaction.
+func (d *DB) UpsertItemsBatch(items []TransferItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, it := range items {
+		if err := upsertItem(tx, it); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// UpsertItemsAndTask persists a batch of transfer items together with the parent
+// task's progress in a single SQLite transaction.
+func (d *DB) UpsertItemsAndTask(task TransferTask, items []TransferItem) error {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, it := range items {
+		if err := upsertItem(tx, it); err != nil {
+			return err
+		}
+	}
+	task.UpdatedAt = time.Now().Unix()
+	if _, err := tx.Exec(`
+		UPDATE transfer_tasks SET
+			route_mode = ?, state = ?, total_bytes = ?, transferred_bytes = ?,
+			error_msg = ?, updated_at = ?, dst_path = CASE WHEN snapshot_download != 0 THEN ? ELSE dst_path END
+		WHERE id = ?`,
+		string(task.RouteMode), string(task.State), task.TotalBytes,
+		task.TransferredBytes, task.ErrorMsg, task.UpdatedAt, task.DstPath, task.ID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (d *DB) ListItemsByTask(taskID string) ([]TransferItem, error) {
 	rows, err := d.sql.Query(`
 		SELECT id, task_id, rel_path, src_path, dst_path, is_dir, skipped, stage_path, backup_path,

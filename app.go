@@ -11,14 +11,14 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"tuu-sftp/internal/core/auth"
-	"tuu-sftp/internal/core/edit"
-	sshpool "tuu-sftp/internal/core/ssh"
-	"tuu-sftp/internal/core/store"
-	syncdiff "tuu-sftp/internal/core/sync"
-	"tuu-sftp/internal/core/transfer"
-	"tuu-sftp/internal/core/update"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/auth"
+	"suox/internal/core/edit"
+	sshpool "suox/internal/core/ssh"
+	"suox/internal/core/store"
+	syncdiff "suox/internal/core/sync"
+	"suox/internal/core/transfer"
+	"suox/internal/core/update"
+	"suox/internal/core/vfs"
 )
 
 type App struct {
@@ -41,6 +41,80 @@ func NewApp() *App {
 	}
 }
 
+// resolveAndMigrateAppStorage returns the SuoX config directory and SQLite path,
+// seamlessly migrating any legacy ~/.config/tuu-sftp storage (database, WAL/SHM,
+// and encrypted vault) into ~/.config/suox on first launch after upgrading.
+func resolveAndMigrateAppStorage(cfgDir string) (appDir, dbPath string) {
+	newDir := filepath.Join(cfgDir, "suox")
+	newDB := filepath.Join(newDir, "suox.db")
+	legacyDir := filepath.Join(cfgDir, "tuu-sftp")
+
+	if _, err := os.Stat(newDB); err == nil {
+		return newDir, newDB
+	}
+	if _, err := os.Stat(legacyDir); err == nil {
+		if _, newDirErr := os.Stat(newDir); errors.Is(newDirErr, os.ErrNotExist) {
+			if err := os.Rename(legacyDir, newDir); err == nil {
+				renameLegacyDBFiles(newDir)
+				return newDir, newDB
+			}
+		} else {
+			// New directory already exists without suox.db; migrate individual files safely.
+			migrateLegacyFilesIntoDir(legacyDir, newDir)
+			if _, err := os.Stat(newDB); err == nil {
+				return newDir, newDB
+			}
+		}
+		// If rename failed (e.g., read-only parent or cross-device mount), fall back to legacy path
+		// rather than starting with an empty profile.
+		legacyDB := filepath.Join(legacyDir, "tuu-sftp.db")
+		if _, err := os.Stat(legacyDB); err == nil {
+			return legacyDir, legacyDB
+		}
+	}
+	// Handle partial prior migration where suox/ contains tuu-sftp.db.
+	renameLegacyDBFiles(newDir)
+	return newDir, newDB
+}
+
+func renameLegacyDBFiles(dir string) {
+	oldBase := filepath.Join(dir, "tuu-sftp.db")
+	newBase := filepath.Join(dir, "suox.db")
+	if _, err := os.Stat(oldBase); err != nil {
+		return
+	}
+	if _, err := os.Stat(newBase); err == nil {
+		return
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		oldPath := oldBase + suffix
+		newPath := newBase + suffix
+		if _, err := os.Stat(oldPath); err == nil {
+			_ = os.Rename(oldPath, newPath)
+		}
+	}
+}
+
+func migrateLegacyFilesIntoDir(legacyDir, newDir string) {
+	entries, err := os.ReadDir(legacyDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		src := filepath.Join(legacyDir, e.Name())
+		dstName := e.Name()
+		if strings.HasPrefix(dstName, "tuu-sftp.db") {
+			dstName = "suox.db" + strings.TrimPrefix(dstName, "tuu-sftp.db")
+		}
+		dst := filepath.Join(newDir, dstName)
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		_ = os.Rename(src, dst)
+	}
+	_ = os.Remove(legacyDir)
+}
+
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 
@@ -49,11 +123,10 @@ func (a *App) startup(ctx context.Context) {
 		home, _ := os.UserHomeDir()
 		cfgDir = filepath.Join(home, ".config")
 	}
-	// Keep the original storage path so SuoX can open existing profiles, tasks and vaults.
-	appDir := filepath.Join(cfgDir, "tuu-sftp")
+	appDir, dbPath := resolveAndMigrateAppStorage(cfgDir)
 	_ = os.MkdirAll(appDir, 0o700)
 
-	db, err := store.Open(filepath.Join(appDir, "tuu-sftp.db"))
+	db, err := store.Open(dbPath)
 	if err != nil {
 		a.initErr = err
 		return

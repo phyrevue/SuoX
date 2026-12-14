@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"tuu-sftp/internal/core/transfer"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/transfer"
+	"suox/internal/core/vfs"
 )
 
 func TestCompareDirsAndBuildSyncPlan(t *testing.T) {

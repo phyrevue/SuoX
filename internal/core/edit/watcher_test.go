@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"tuu-sftp/internal/core/transfer"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/transfer"
+	"suox/internal/core/vfs"
 )
 
 type remoteLikeFS struct {
@@ -668,5 +668,25 @@ func TestPruneStaleCacheRespectsJournalsMaxAgeAndByteCap(t *testing.T) {
 		if _, err := os.Stat(kept); err != nil {
 			t.Fatalf("expected %s to be kept, got err=%v", kept, err)
 		}
+	}
+}
+
+func TestResolveAndMigrateEditCacheMovesLegacyCache(t *testing.T) {
+	baseCache := t.TempDir()
+	legacyEdit := filepath.Join(baseCache, "tuu-sftp", "edit", "sess01")
+	if err := os.MkdirAll(legacyEdit, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyEdit, "note.txt"), []byte("cached"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gotRoot := resolveAndMigrateEditCache(baseCache)
+	wantRoot := filepath.Join(baseCache, "suox", "edit")
+	if gotRoot != wantRoot {
+		t.Fatalf("cache root = %q, want %q", gotRoot, wantRoot)
+	}
+	if data, err := os.ReadFile(filepath.Join(wantRoot, "sess01", "note.txt")); err != nil || string(data) != "cached" {
+		t.Fatalf("migrated edit cache missing: data=%q err=%v", string(data), err)
 	}
 }

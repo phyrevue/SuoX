@@ -16,6 +16,7 @@ import { useTransferSpeeds, useTransferTasks } from '../state/transferStore';
 import type { TransferItem, TransferTask } from '../types/models';
 import { formatBytes, formatSpeed, routeBadge, stateBadge } from '../utils/format';
 import { api } from '../api/bridge';
+import { getStoredPref, setStoredPref } from '../utils/storage';
 import { useI18n, type I18nKey } from '../i18n';
 
 type DrawerTab = 'all' | 'active' | 'done' | 'failed';
@@ -209,8 +210,8 @@ TaskRow.displayName = 'TaskRow';
 const DEFAULT_DRAWER_HEIGHT = 148;
 const MIN_DRAWER_HEIGHT = 68;
 const COLLAPSE_THRESHOLD = 42;
-const DRAWER_HEIGHT_KEY = 'tuu-sftp-drawer-height';
-const DRAWER_OPEN_KEY = 'tuu-sftp-drawer-open';
+const DRAWER_HEIGHT_SUFFIX = 'drawer-height';
+const DRAWER_OPEN_SUFFIX = 'drawer-open';
 
 function maxDrawerHeight(): number {
   return Math.max(220, Math.floor(window.innerHeight * 0.65));
@@ -224,9 +225,9 @@ export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actio
   const { t } = useI18n();
   const tasks = useTransferTasks();
   const speeds = useTransferSpeeds();
-  const [open, setOpen] = useState(() => localStorage.getItem(DRAWER_OPEN_KEY) !== '0');
+  const [open, setOpen] = useState(() => getStoredPref(DRAWER_OPEN_SUFFIX) !== '0');
   const [height, setHeight] = useState(() => {
-    const raw = Number(localStorage.getItem(DRAWER_HEIGHT_KEY));
+    const raw = Number(getStoredPref(DRAWER_HEIGHT_SUFFIX));
     if (Number.isFinite(raw) && raw >= MIN_DRAWER_HEIGHT) return clampDrawerHeight(raw);
     return DEFAULT_DRAWER_HEIGHT;
   });
@@ -237,11 +238,11 @@ export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actio
   const [taskItems, setTaskItems] = useState<Record<string, TransferItem[]>>({});
 
   useEffect(() => {
-    localStorage.setItem(DRAWER_OPEN_KEY, open ? '1' : '0');
+    setStoredPref(DRAWER_OPEN_SUFFIX, open ? '1' : '0');
   }, [open]);
 
   useEffect(() => {
-    localStorage.setItem(DRAWER_HEIGHT_KEY, String(height));
+    setStoredPref(DRAWER_HEIGHT_SUFFIX, String(height));
   }, [height]);
 
   useEffect(() => {

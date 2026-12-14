@@ -10,8 +10,8 @@ import (
 	"os"
 	"time"
 
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 // 2 MiB matches 64 * 32 KiB (MaxConcurrentRequestsPerFile * MaxPacket) so pkg/sftp
@@ -41,7 +41,12 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 		}
 		return e.failItem(item, fmt.Errorf("open snapshot source: %w", err))
 	}
-	defer reader.Close()
+	readerClosed := false
+	defer func() {
+		if !readerClosed {
+			_ = reader.Close()
+		}
+	}()
 	length := info.Size()
 	beforeMtime := info.ModTime().Unix()
 	agg := progressAggregatorFromContext(ctx)
@@ -54,21 +59,26 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 	}
 
 	parent := dst.FS.Dir(item.DstPath)
-	if err := dst.FS.MkdirAll(ctx, parent); err != nil {
-		return e.failItem(item, err)
+	if !isCreatedDir(ctx, dst.FS.CleanPath(parent)) {
+		if err := dst.FS.MkdirAll(ctx, parent); err != nil {
+			return e.failItem(item, err)
+		}
 	}
 	if item.StagePath == "" {
 		item.StagePath = dst.FS.Join(parent, dst.FS.Base(item.DstPath)+".tuu-part."+item.ID)
 	} else if err := dst.FS.Remove(ctx, item.StagePath, false); err != nil && !errors.Is(err, vfs.ErrNotFound) {
 		return e.failItem(item, fmt.Errorf("discard the previous snapshot attempt: %w", err))
 	}
+	fastSmallSnapshot := task.IsDir && e.Faults == nil && item.State == store.StatePending && length <= e.effectiveChunkSize()
 	// A retry captures the current file from byte zero. A verified commit is resumed by the normal commit path.
 	item.SourceSize = length
 	item.CommittedOffset = 0
 	item.ErrorMsg = ""
 	item.State = store.StateTransferring
-	if err := e.db.UpsertItem(item); err != nil {
-		return item, err
+	if !fastSmallSnapshot {
+		if err := e.db.UpsertItem(item); err != nil {
+			return item, err
+		}
 	}
 	perm := info.Mode().Perm()
 	if perm == 0 {
@@ -141,8 +151,12 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 		}
 		return e.failItem(item, err)
 	}
-	if err := stage.Sync(); err != nil {
-		return e.failItem(item, err)
+	readerClosed = true
+	asyncCloseOrSync(ctx, reader)
+	if !fastSmallSnapshot {
+		if err := stage.Sync(); err != nil {
+			return e.failItem(item, err)
+		}
 	}
 	if err := stage.Close(); err != nil {
 		return e.failItem(item, err)
@@ -152,7 +166,7 @@ func (e *Engine) downloadSnapshot(ctx context.Context, task store.TransferTask, 
 	}
 	item.CommittedOffset = length
 	verified = true
-	return e.commitVerified(ctx, task, src, dst, item, store.VerifyFullSHA256, digest, "")
+	return e.commitVerifiedWithOpts(ctx, task, src, dst, item, store.VerifyFullSHA256, digest, "", fastSmallSnapshot)
 }
 
 func hashSnapshotPrefix(ctx context.Context, source io.ReaderAt, length int64, dest io.Writer, onProgress func(int64)) (string, error) {

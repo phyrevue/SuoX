@@ -9,8 +9,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	sshpool "tuu-sftp/internal/core/ssh"
-	"tuu-sftp/internal/core/store"
+	sshpool "suox/internal/core/ssh"
+	"suox/internal/core/store"
 )
 
 var errS2SAuthorizationRevoked = errors.New("S2S authorization revoked")

@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"tuu-sftp/internal/core/transfer"
+	"suox/internal/core/transfer"
 )
 
 const (

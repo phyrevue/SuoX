@@ -27,14 +27,26 @@ type RemoteCopyFunc func(ctx context.Context, source, stage string) error
 // RemoteRemoveFunc recursively deletes a directory on the remote server over SSH Exec.
 type RemoteRemoveFunc func(ctx context.Context, remotePath string) error
 
+// RemoteBundleDownloadFunc streams a tar archive of remotePaths followed by a
+// SHA-256 hash section over a single SSH Exec channel.
+type RemoteBundleDownloadFunc func(ctx context.Context, remotePaths []string) (io.ReadCloser, error)
+
+// RemoteBundleUploadFunc opens a single SSH Exec channel that extracts a tar
+// stream into a temporary staging directory under remoteDir, verifies SHA-256
+// digests against the embedded manifest, atomically publishes verified files,
+// and reports per-index status lines on stdout.
+type RemoteBundleUploadFunc func(ctx context.Context, remoteDir, conflictPolicy string) (stdin io.WriteCloser, stdout io.ReadCloser, wait func() error, err error)
+
 type SftpFS struct {
-	id           string
-	namespace    string
-	client       *sftp.Client
-	remoteHash   RemoteHashFunc
-	remoteFileID RemoteFileIDFunc
-	remoteCopy   RemoteCopyFunc
-	remoteRemove RemoteRemoveFunc
+	id                   string
+	namespace            string
+	client               *sftp.Client
+	remoteHash           RemoteHashFunc
+	remoteFileID         RemoteFileIDFunc
+	remoteCopy           RemoteCopyFunc
+	remoteRemove         RemoteRemoveFunc
+	remoteBundleDownload RemoteBundleDownloadFunc
+	remoteBundleUpload   RemoteBundleUploadFunc
 }
 
 func NewSftpFS(siteID string, client *sftp.Client, remoteHash RemoteHashFunc) *SftpFS {
@@ -53,7 +65,41 @@ func (s *SftpFS) SetRemoteCopyFunc(fn RemoteCopyFunc) { s.remoteCopy = fn }
 
 func (s *SftpFS) SetRemoteRemoveFunc(fn RemoteRemoveFunc) { s.remoteRemove = fn }
 
-func (s *SftpFS) SupportsRemoteCopy() bool { return s.remoteCopy != nil }
+func (s *SftpFS) SetRemoteBundleDownloadFunc(fn RemoteBundleDownloadFunc) {
+	s.remoteBundleDownload = fn
+}
+
+func (s *SftpFS) SetRemoteBundleUploadFunc(fn RemoteBundleUploadFunc) {
+	s.remoteBundleUpload = fn
+}
+
+func (s *SftpFS) SupportsRemoteCopy() bool           { return s.remoteCopy != nil }
+func (s *SftpFS) SupportsRemoteBundleDownload() bool { return s.remoteBundleDownload != nil }
+func (s *SftpFS) SupportsRemoteBundleUpload() bool   { return s.remoteBundleUpload != nil }
+
+func (s *SftpFS) OpenRemoteBundleDownload(ctx context.Context, remotePaths []string) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.remoteBundleDownload == nil {
+		return nil, ErrUnsupported
+	}
+	cleaned := make([]string, len(remotePaths))
+	for i, p := range remotePaths {
+		cleaned[i] = s.CleanPath(p)
+	}
+	return s.remoteBundleDownload(ctx, cleaned)
+}
+
+func (s *SftpFS) OpenRemoteBundleUpload(ctx context.Context, remoteDir, conflictPolicy string) (io.WriteCloser, io.ReadCloser, func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	if s.remoteBundleUpload == nil {
+		return nil, nil, nil, ErrUnsupported
+	}
+	return s.remoteBundleUpload(ctx, s.CleanPath(remoteDir), conflictPolicy)
+}
 
 func (s *SftpFS) CopyRemote(ctx context.Context, source, stage string) error {
 	if s.remoteCopy == nil {

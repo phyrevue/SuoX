@@ -19,9 +19,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
-	"tuu-sftp/internal/core/auth"
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/auth"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 type ManagedSession struct {
@@ -32,6 +32,7 @@ type ManagedSession struct {
 	HostPublicKey   ssh.PublicKey
 	RemoteHashCmd   string // "sha256sum", "shasum", "openssl", or ""
 	RsyncAvailable  bool
+	TarAvailable    bool
 	ExecSupported   bool
 	cancelKeepalive context.CancelFunc
 	hasher          *remoteHashBatcher
@@ -303,8 +304,8 @@ func (p *Pool) dialAndRegisterLocked(ctx context.Context, site store.Site, secre
 		return nil, fmt.Errorf("open sftp subsystem: %w", err)
 	}
 
-	// Probe SSH Exec, remote SHA-256 tool, and rsync availability without breaking SFTP-only accounts.
-	execOK, hashCmd, rsyncOK := probeRemoteCapabilities(ctx, client)
+	// Probe SSH Exec, remote SHA-256 tool, rsync, and tar availability without breaking SFTP-only accounts.
+	execOK, hashCmd, rsyncOK, tarOK := probeRemoteCapabilities(ctx, client)
 	var hashFn vfs.RemoteHashFunc
 	var hasher *remoteHashBatcher
 	if execOK && hashCmd != "" {
@@ -312,7 +313,7 @@ func (p *Pool) dialAndRegisterLocked(ctx context.Context, site store.Site, secre
 		hashFn = hasher.Hash
 	}
 
-	// Best-effort background cleanup of any expired tuu-sftp ephemeral keys on reconnect.
+	// Best-effort background cleanup of any expired SuoX ephemeral keys on reconnect.
 	if execOK && site.AllowS2SEphemeralKey {
 		go func(c *ssh.Client) {
 			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -339,6 +340,14 @@ func (p *Pool) dialAndRegisterLocked(ctx context.Context, site store.Site, secre
 			return runRemoteCopy(rctx, client, source, stage)
 		})
 	}
+	if execOK && tarOK && (hashCmd == "sha256sum" || hashCmd == "shasum") {
+		sftpFS.SetRemoteBundleDownloadFunc(func(rctx context.Context, remotePaths []string) (io.ReadCloser, error) {
+			return openSSHBundleDownload(rctx, client, hashCmd, remotePaths)
+		})
+		sftpFS.SetRemoteBundleUploadFunc(func(rctx context.Context, remoteDir, conflictPolicy string) (io.WriteCloser, io.ReadCloser, func() error, error) {
+			return openSSHBundleUpload(rctx, client, hashCmd, remoteDir, conflictPolicy)
+		})
+	}
 	sess := &ManagedSession{
 		Site:            site,
 		Client:          client,
@@ -347,6 +356,7 @@ func (p *Pool) dialAndRegisterLocked(ctx context.Context, site store.Site, secre
 		HostPublicKey:   hostPubKey,
 		RemoteHashCmd:   hashCmd,
 		RsyncAvailable:  rsyncOK,
+		TarAvailable:    tarOK,
 		ExecSupported:   execOK,
 		cancelKeepalive: cancelKeep,
 		hasher:          hasher,
@@ -618,25 +628,28 @@ func runExecOutput(ctx context.Context, client *ssh.Client, cmd string) (string,
 
 // CapabilityProbeCommand is a zero-backslash, zero-inner-single-quote `/bin/sh -c` command
 // that works identically under sh, bash, zsh, dash, AND fish login shells.
-const CapabilityProbeCommand = `/bin/sh -c 'h=none; if command -v sha256sum >/dev/null 2>&1; then h=sha256sum; elif command -v shasum >/dev/null 2>&1; then h=shasum; elif command -v openssl >/dev/null 2>&1; then h=openssl; fi; r=0; if command -v rsync >/dev/null 2>&1; then r=1; fi; echo "$h $r"'`
+const CapabilityProbeCommand = `/bin/sh -c 'h=none; if command -v sha256sum >/dev/null 2>&1; then h=sha256sum; elif command -v shasum >/dev/null 2>&1; then h=shasum; elif command -v openssl >/dev/null 2>&1; then h=openssl; fi; r=0; if command -v rsync >/dev/null 2>&1; then r=1; fi; t=0; if command -v tar >/dev/null 2>&1; then t=1; fi; echo "$h $r $t"'`
 
-func probeRemoteCapabilities(ctx context.Context, client *ssh.Client) (execOK bool, hashCmd string, rsyncOK bool) {
+func probeRemoteCapabilities(ctx context.Context, client *ssh.Client) (execOK bool, hashCmd string, rsyncOK bool, tarOK bool) {
 	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 
 	out, err := runExecOutput(pctx, client, CapabilityProbeCommand)
 	if err != nil {
-		return false, "", false
+		return false, "", false, false
 	}
 	fields := strings.Fields(out)
 	if len(fields) < 2 {
-		return false, "", false
+		return false, "", false, false
 	}
 	switch fields[0] {
 	case "sha256sum", "shasum", "openssl":
 		hashCmd = fields[0]
 	}
-	return true, hashCmd, fields[1] == "1"
+	if len(fields) >= 3 {
+		tarOK = fields[2] == "1"
+	}
+	return true, hashCmd, fields[1] == "1", tarOK
 }
 
 func runRemoteSHA256(ctx context.Context, client *ssh.Client, tool, remotePath string) (string, error) {

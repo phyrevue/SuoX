@@ -3,7 +3,7 @@
 /build/release/
 /.worktrees/
 /suox
-/tuu-sftp
+/suox
 /frontend/dist/
 /frontend/node_modules/
 

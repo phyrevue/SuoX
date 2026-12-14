@@ -1,4 +1,4 @@
-module tuu-sftp
+module suox
 
 go 1.26.0
 

@@ -6,9 +6,9 @@ import (
 	"sort"
 	"strings"
 
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/transfer"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/store"
+	"suox/internal/core/transfer"
+	"suox/internal/core/vfs"
 )
 
 type DiffStatus string
@@ -65,7 +65,7 @@ type CompareSummary struct {
 	Entries    []DiffEntry `json:"entries"`
 }
 
-// isInternalTempName skips TUU-SFTP internal staging/backup/quarantine artifacts during directory diff.
+// isInternalTempName skips SuoX internal staging/backup/quarantine artifacts during directory diff.
 func isInternalTempName(name string) bool {
 	return strings.Contains(name, ".tuu-part.") ||
 		strings.Contains(name, ".tuu-bak.") ||

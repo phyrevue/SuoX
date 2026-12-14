@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 type serverCopier interface {
@@ -91,5 +91,5 @@ func (e *Engine) transferSameServerCopy(ctx context.Context, task store.Transfer
 	if err := e.db.UpsertItem(item); err != nil {
 		return item, "", err
 	}
-	return e.transferChunks(ctx, task, src, dst, item, mode.Perm())
+	return e.transferChunks(ctx, task, src, dst, item, mode.Perm(), false, false)
 }

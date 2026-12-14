@@ -37,28 +37,29 @@ func TestFilterExpiredEphemeralLines(t *testing.T) {
 	now := int64(1800000000)
 	content := strings.Join([]string{
 		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIUserRegularKey user@laptop",
-		`restrict,expiry-time="20260101000000Z",command="sh -c ..." ssh-ed25519 AAAAC3OldKey tuu-sftp-ephemeral-t1-1799990000`,
-		`restrict,expiry-time="20280101000000Z",command="sh -c ..." ssh-ed25519 AAAAC3LiveKey tuu-sftp-ephemeral-t2-1800005000`,
+		`restrict,expiry-time="20260101000000Z",command="sh -c ..." ssh-ed25519 AAAAC3OldKey suox-ephemeral-t1-1799990000`,
+		`restrict,expiry-time="20260101000000Z",command="sh -c ..." ssh-ed25519 AAAAC3LegacyOld tuu-sftp-ephemeral-leg-1799990000`,
+		`restrict,expiry-time="20280101000000Z",command="sh -c ..." ssh-ed25519 AAAAC3LiveKey suox-ephemeral-t2-1800005000`,
 		"",
 	}, "\n")
 
 	cleaned, removed := FilterExpiredEphemeralLines(content, now)
-	if removed != 1 {
-		t.Fatalf("expected 1 expired line removed, got %d", removed)
+	if removed != 2 {
+		t.Fatalf("expected 2 expired lines removed, got %d", removed)
 	}
-	if strings.Contains(cleaned, "tuu-sftp-ephemeral-t1-1799990000") {
+	if strings.Contains(cleaned, "suox-ephemeral-t1-1799990000") || strings.Contains(cleaned, "tuu-sftp-ephemeral-leg-1799990000") {
 		t.Fatalf("expired ephemeral key was not removed")
 	}
 	if !strings.Contains(cleaned, "user@laptop") {
 		t.Fatalf("regular user key was wrongly removed")
 	}
-	if !strings.Contains(cleaned, "tuu-sftp-ephemeral-t2-1800005000") {
+	if !strings.Contains(cleaned, "suox-ephemeral-t2-1800005000") {
 		t.Fatalf("non-expired active ephemeral key was wrongly removed")
 	}
 }
 
 func TestEphemeralAgentIsolationAndDestroy(t *testing.T) {
-	ag, err := NewEphemeralAgent("tuu-sftp-ephemeral-iso-1800000000")
+	ag, err := NewEphemeralAgent("suox-ephemeral-iso-1800000000")
 	if err != nil {
 		t.Fatalf("new agent: %v", err)
 	}
@@ -124,7 +125,7 @@ func TestForcedCommandGuardUnderBashShAndFish(t *testing.T) {
 			if err == nil {
 				t.Fatalf("%s unexpectedly permitted `id`: %s", shName, string(out))
 			}
-			if !strings.Contains(string(out), "tuu-sftp-denied") {
+			if !strings.Contains(string(out), "suox-denied") {
 				t.Fatalf("%s failed with unexpected error (possible quote syntax error): %v, out=%q", shName, err, string(out))
 			}
 		})

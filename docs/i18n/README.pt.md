@@ -19,12 +19,12 @@ SuoX é um cliente desktop SFTP/SSH de painel duplo. Cada painel pode abrir um d
 Baixe o pacote Linux correspondente em [GitHub Releases](https://github.com/phyrevue/SuoX/releases). `linux-amd64` requer glibc 2.34+, GTK 3 e WebKitGTK 4.1 (consulte o [guia de dependências Linux do Wails](https://v2.wails.io/docs/guides/linux-distro-support/)).
 
 ```sh
-tar -xzf SuoX-0.1.13-linux-amd64.tar.gz
-cd SuoX-0.1.13-linux-amd64
+tar -xzf SuoX-0.1.14-linux-amd64.tar.gz
+cd SuoX-0.1.14-linux-amd64
 ./suox
 ```
 
-Ao atualizar a partir do TUU-SFTP, o SuoX continua usando `${XDG_CONFIG_HOME:-$HOME/.config}/tuu-sftp` e as credenciais já salvas no chaveiro do sistema.
+O SuoX armazena a configuração e o histórico em `${XDG_CONFIG_HOME:-$HOME/.config}/suox` e as credenciais no chaveiro do sistema (`suox`), migrando automaticamente perfis, senhas e preferências anteriores na primeira execução.
 
 ### Atualizações no aplicativo
 

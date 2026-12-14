@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 type perfRemoteFS struct {

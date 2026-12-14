@@ -24,18 +24,19 @@ import {
   type ResizeEdge,
 } from '../utils/floatingWindow';
 import { applyLiveViewChunk, type LiveViewTextState } from '../utils/liveViewText';
+import { getStoredPref, setStoredPref } from '../utils/storage';
 import { useI18n } from '../i18n';
 
 const INITIAL_WINDOW_BYTES = 128 * 1024;
 const POLL_CHUNK_BYTES = 256 * 1024;
 const MAX_BUFFER_CHARS = 512 * 1024;
-const RECT_STORAGE_KEY = 'tuu-sftp-liveview-rect';
+const RECT_STORAGE_SUFFIX = 'liveview-rect';
 
 function loadInitialRect(): FloatingRect {
   const viewW = window.innerWidth;
   const viewH = window.innerHeight;
   try {
-    const raw = localStorage.getItem(RECT_STORAGE_KEY);
+    const raw = getStoredPref(RECT_STORAGE_SUFFIX);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<FloatingRect>;
       if (
@@ -117,7 +118,7 @@ export const LiveViewModal: React.FC<LiveViewModalProps> = React.memo(({
 
   const persistRect = useCallback((next: FloatingRect) => {
     try {
-      localStorage.setItem(RECT_STORAGE_KEY, JSON.stringify(next));
+      setStoredPref(RECT_STORAGE_SUFFIX, JSON.stringify(next));
     } catch {
       // Ignore storage quota errors.
     }

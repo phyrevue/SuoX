@@ -4,6 +4,7 @@ import { createLatestRequests } from '../src/utils/latestRequest.ts';
 import { selectableSyncEntries, selectedSyncEntries } from '../src/utils/syncSelection.ts';
 import { buildBreadcrumbs, collapseBreadcrumbs } from '../src/utils/breadcrumbs.ts';
 import { DEFAULT_COLUMN_CONFIG, resizeColumnPair } from '../src/utils/columns.ts';
+import { getStoredPref, setStoredPref } from '../src/utils/storage.ts';
 import { classifyFileIcon } from '../src/utils/fileIcon.ts';
 import { hasFileExtension } from '../src/utils/format.ts';
 import {
@@ -205,4 +206,21 @@ test('live view normalizes standalone CR and split CRLF chunks like local editor
   const trimmed = applyLiveViewChunk(state, 'lineC\rlineD', false, false, 16);
   assert.equal(trimmed.truncated, true);
   assert.equal(trimmed.text, 'lineC\nlineD');
+});
+
+test('getStoredPref and setStoredPref migrate legacy tuu-sftp-* keys to suox-*', () => {
+  const map = new Map([['tuu-sftp-theme', 'nord']]);
+  const storage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, v); },
+    removeItem: (k) => { map.delete(k); },
+  };
+  assert.equal(getStoredPref('theme', storage), 'nord');
+  assert.equal(map.get('suox-theme'), 'nord');
+  assert.equal(map.has('tuu-sftp-theme'), false);
+
+  map.set('tuu-sftp-font-size', '15');
+  setStoredPref('font-size', '14', storage);
+  assert.equal(map.get('suox-font-size'), '14');
+  assert.equal(map.has('tuu-sftp-font-size'), false);
 });

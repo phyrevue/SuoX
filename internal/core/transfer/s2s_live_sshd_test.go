@@ -21,9 +21,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	sshpool "tuu-sftp/internal/core/ssh"
-	"tuu-sftp/internal/core/store"
-	"tuu-sftp/internal/core/vfs"
+	sshpool "suox/internal/core/ssh"
+	"suox/internal/core/store"
+	"suox/internal/core/vfs"
 )
 
 // trustTestHostKey drives the real prompt-then-confirm flow required by TrustHostLine.
@@ -56,7 +56,7 @@ func TestCapabilityProbeUnderBashShAndFish(t *testing.T) {
 				t.Fatalf("%s capability probe failed: %v, out=%q", shName, err, string(out))
 			}
 			fields := strings.Fields(strings.TrimSpace(string(out)))
-			if len(fields) != 2 || fields[0] == "none" || fields[1] != "1" {
+			if len(fields) != 3 || fields[0] == "none" || fields[1] != "1" || (fields[2] != "0" && fields[2] != "1") {
 				t.Fatalf("unexpected capability probe output under %s: %q", shName, string(out))
 			}
 		})
@@ -522,7 +522,7 @@ func TestLiveDualOpenSSHS2SPushAndPull(t *testing.T) {
 		}
 		// Verify ephemeral key cleaned from B's authorized_keys.
 		akB, _ := os.ReadFile(sshdB.authKeys)
-		if strings.Contains(string(akB), "tuu-sftp-ephemeral-") {
+		if strings.Contains(string(akB), "suox-ephemeral-") || strings.Contains(string(akB), "tuu-sftp-ephemeral-") {
 			t.Fatalf("ephemeral key leaked in sshdB authorized_keys:\n%s", string(akB))
 		}
 	})
@@ -569,7 +569,7 @@ func TestLiveDualOpenSSHS2SPushAndPull(t *testing.T) {
 		}
 		// Verify ephemeral key cleaned from A's authorized_keys.
 		akA, _ := os.ReadFile(sshdA.authKeys)
-		if strings.Contains(string(akA), "tuu-sftp-ephemeral-") {
+		if strings.Contains(string(akA), "suox-ephemeral-") || strings.Contains(string(akA), "tuu-sftp-ephemeral-") {
 			t.Fatalf("ephemeral key leaked in sshdA authorized_keys:\n%s", string(akA))
 		}
 	})

@@ -8,7 +8,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"tuu-sftp/internal/core/update"
+	"suox/internal/core/update"
 )
 
 //go:embed wails.json

@@ -24,8 +24,8 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
-	sshpool "tuu-sftp/internal/core/ssh"
-	"tuu-sftp/internal/core/store"
+	sshpool "suox/internal/core/ssh"
+	"suox/internal/core/store"
 )
 
 func TestPasswordS2SRouteRequiresAnAuthorizedSavedPair(t *testing.T) {

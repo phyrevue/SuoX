@@ -17,8 +17,16 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// Keep the original service name so saved passwords remain discoverable after the rename.
-const keyringService = "tuu-sftp"
+const (
+	keyringService       = "suox"
+	legacyKeyringService = "tuu-sftp"
+)
+
+var (
+	keyringSetFn    = keyring.Set
+	keyringGetFn    = keyring.Get
+	keyringDeleteFn = keyring.Delete
+)
 
 var (
 	ErrVaultLocked = errors.New("auth: local encrypted vault is locked; master password required")
@@ -58,9 +66,9 @@ func NewCredentialStore(configDir string) *CredentialStore {
 		secrets:   make(map[string]string),
 	}
 	// Probe system keyring availability safely.
-	probeKey := "__tuu_sftp_probe__"
-	if err := keyring.Set(keyringService, probeKey, "ok"); err == nil {
-		_ = keyring.Delete(keyringService, probeKey)
+	probeKey := "__suox_probe__"
+	if err := keyringSetFn(keyringService, probeKey, "ok"); err == nil {
+		_ = keyringDeleteFn(keyringService, probeKey)
 		cs.mode = BackendSystemKeyring
 		cs.unlocked = true
 		return cs
@@ -212,7 +220,12 @@ func (c *CredentialStore) Set(siteID, secret string) error {
 	defer c.mu.Unlock()
 
 	if c.mode == BackendSystemKeyring {
-		return keyring.Set(keyringService, siteID, secret)
+		if err := keyringSetFn(keyringService, siteID, secret); err != nil {
+			return err
+		}
+		// Clean up any legacy pre-rename entry so a later delete cannot resurface stale secrets.
+		_ = keyringDeleteFn(legacyKeyringService, siteID)
+		return nil
 	}
 	if !c.unlocked {
 		return ErrVaultLocked
@@ -235,11 +248,25 @@ func (c *CredentialStore) Get(siteID string) (string, error) {
 	defer c.mu.RUnlock()
 
 	if c.mode == BackendSystemKeyring {
-		val, err := keyring.Get(keyringService, siteID)
-		if errors.Is(err, keyring.ErrNotFound) {
-			return "", ErrSecretMiss
+		val, err := keyringGetFn(keyringService, siteID)
+		if err == nil {
+			return val, nil
 		}
-		return val, err
+		if !errors.Is(err, keyring.ErrNotFound) {
+			return "", err
+		}
+		// Transparently fall back to and migrate legacy pre-rename keyring entries.
+		legacyVal, lerr := keyringGetFn(legacyKeyringService, siteID)
+		if lerr != nil {
+			if errors.Is(lerr, keyring.ErrNotFound) {
+				return "", ErrSecretMiss
+			}
+			return "", lerr
+		}
+		if keyringSetFn(keyringService, siteID, legacyVal) == nil {
+			_ = keyringDeleteFn(legacyKeyringService, siteID)
+		}
+		return legacyVal, nil
 	}
 	if !c.unlocked {
 		return "", ErrVaultLocked
@@ -256,11 +283,15 @@ func (c *CredentialStore) Delete(siteID string) error {
 	defer c.mu.Unlock()
 
 	if c.mode == BackendSystemKeyring {
-		err := keyring.Delete(keyringService, siteID)
-		if errors.Is(err, keyring.ErrNotFound) {
-			return nil
+		err := keyringDeleteFn(keyringService, siteID)
+		lerr := keyringDeleteFn(legacyKeyringService, siteID)
+		if err != nil && !errors.Is(err, keyring.ErrNotFound) {
+			return err
 		}
-		return err
+		if lerr != nil && !errors.Is(lerr, keyring.ErrNotFound) {
+			return lerr
+		}
+		return nil
 	}
 	if !c.unlocked {
 		return ErrVaultLocked

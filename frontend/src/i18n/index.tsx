@@ -8,6 +8,7 @@ import {
   type I18nKey,
   type Locale,
 } from './dictionaries.ts';
+import { getStoredPref, setStoredPref } from '../utils/storage.ts';
 
 export { LOCALE_OPTIONS, detectLocale, isLocale, localeToHtmlLang };
 export type { I18nKey, Locale };
@@ -28,13 +29,13 @@ const I18nContext = createContext<I18nContextValue>({
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [locale, setLocaleState] = useState<Locale>(() => {
-    const saved = localStorage.getItem('tuu-sftp-locale');
+    const saved = getStoredPref('locale');
     if (isLocale(saved)) return saved;
     return detectLocale(navigator.language);
   });
 
   useEffect(() => {
-    localStorage.setItem('tuu-sftp-locale', locale);
+    setStoredPref('locale', locale);
     document.documentElement.lang = localeToHtmlLang(locale);
   }, [locale]);
 

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/zalando/go-keyring"
 )
 
 func newTestVault(t *testing.T) *CredentialStore {
@@ -71,5 +73,62 @@ func TestDeleteReturnsErrorAndKeepsSecretWhenPersistFails(t *testing.T) {
 	}
 	if got, err := c.Get("site-a"); err != nil || got != "secret-a" {
 		t.Fatalf("secret must survive failed delete persist: %q, %v", got, err)
+	}
+}
+
+func TestSystemKeyringMigratesLegacyServiceEntries(t *testing.T) {
+	storeMap := map[string]map[string]string{
+		legacyKeyringService: {"site-legacy": "old-secret"},
+		keyringService:       {},
+	}
+	origSet, origGet, origDel := keyringSetFn, keyringGetFn, keyringDeleteFn
+	t.Cleanup(func() {
+		keyringSetFn, keyringGetFn, keyringDeleteFn = origSet, origGet, origDel
+	})
+	keyringSetFn = func(service, user, password string) error {
+		if storeMap[service] == nil {
+			storeMap[service] = map[string]string{}
+		}
+		storeMap[service][user] = password
+		return nil
+	}
+	keyringGetFn = func(service, user string) (string, error) {
+		if m := storeMap[service]; m != nil {
+			if v, ok := m[user]; ok {
+				return v, nil
+			}
+		}
+		return "", keyring.ErrNotFound
+	}
+	keyringDeleteFn = func(service, user string) error {
+		if m := storeMap[service]; m != nil {
+			if _, ok := m[user]; ok {
+				delete(m, user)
+				return nil
+			}
+		}
+		return keyring.ErrNotFound
+	}
+
+	cs := NewCredentialStore(t.TempDir())
+	if cs.Mode() != BackendSystemKeyring {
+		t.Fatalf("expected BackendSystemKeyring, got %s", cs.Mode())
+	}
+	got, err := cs.Get("site-legacy")
+	if err != nil || got != "old-secret" {
+		t.Fatalf("Get legacy secret = %q, %v; want old-secret", got, err)
+	}
+	if storeMap[keyringService]["site-legacy"] != "old-secret" {
+		t.Fatalf("expected secret migrated into %q service", keyringService)
+	}
+	if _, stillLegacy := storeMap[legacyKeyringService]["site-legacy"]; stillLegacy {
+		t.Fatalf("expected legacy keyring entry removed after migration")
+	}
+
+	if err := cs.Delete("site-legacy"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := cs.Get("site-legacy"); err != ErrSecretMiss {
+		t.Fatalf("expected ErrSecretMiss after delete, got %v", err)
 	}
 }
