@@ -13,11 +13,11 @@
 
 ### 1.1 Tech Stack
 
-Verified against the primary Linux development environment (**CachyOS / niri: Go 1.27+ + Node.js 22+ + GTK 3 + WebKit2GTK 4.1**):
+Verified against the primary Linux development environment (**CachyOS / niri: Go 1.26+ + Node.js 22+ + GTK 3 + WebKit2GTK 4.1**):
 
 | Layer | Choice | Rationale |
 | :--- | :--- | :--- |
-| **Backend & Core Engine** | **Go 1.27+** | Pure-Go SSH/SFTP with zero C/OpenSSL dependencies, fast single-binary builds, native in-memory Ed25519 key generation and virtual SSH Agent support |
+| **Backend & Core Engine** | **Go 1.26+** | Pure-Go SSH/SFTP with zero C/OpenSSL dependencies, fast single-binary builds, native in-memory Ed25519 key generation and virtual SSH Agent support |
 | **SSH / SFTP Libraries** | `golang.org/x/crypto/ssh`<br>`golang.org/x/crypto/ssh/agent`<br>`github.com/pkg/sftp` | Production-grade reliability; `pkg/sftp` supports pipelined concurrent reads/writes and explicit offset control |
 | **Desktop Shell** | **Wails v2** (`-tags webkit2_41`) | Official GTK 3 + WebKit2GTK 4.1 support; strong Go ↔ TypeScript bindings; dramatically lower memory footprint than Electron |
 | **Frontend UI** | **React + TypeScript + Tailwind CSS** | Fast dual-pane drag-and-drop, virtualized large directory lists, collapsible transfer drawer, and multi-theme support |

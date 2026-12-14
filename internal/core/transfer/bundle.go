@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"suox/internal/core/store"
 	"suox/internal/core/vfs"
@@ -677,10 +678,13 @@ func (q *Queue) executeBundleUploadBatch(
 				perm = 0o644
 			}
 			idxStr := strconv.Itoa(idx)
+			// Set ModTime explicitly: a zero value is encoded as epoch 0 and
+			// `tar -x` would stamp every uploaded file with 1970-01-01.
 			hdr := &tar.Header{
-				Name: idxStr,
-				Mode: int64(perm),
-				Size: int64(len(data)),
+				Name:    idxStr,
+				Mode:    int64(perm),
+				Size:    int64(len(data)),
+				ModTime: time.Now(),
 			}
 			if err := tw.WriteHeader(hdr); err != nil {
 				writeDone <- err

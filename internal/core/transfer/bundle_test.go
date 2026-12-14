@@ -411,6 +411,14 @@ func TestSmallFileBundleUploadVerifiesAndFallsBackCleanly(t *testing.T) {
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("uploaded %s mismatch: err=%v", name, err)
 		}
+		// Bundled files must not inherit the tar header's zero (1970) mtime.
+		st, err := os.Stat(filepath.Join(dstDir, "upload_set", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if age := time.Since(st.ModTime()); age > time.Hour || age < -time.Hour {
+			t.Fatalf("uploaded %s has implausible mtime %v", name, st.ModTime())
+		}
 	}
 }
 

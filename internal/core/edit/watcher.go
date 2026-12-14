@@ -1167,17 +1167,17 @@ func splitCommandArgs(raw string) []string {
 }
 
 var terminalEditors = map[string]bool{
-	"nvim":   true,
-	"vim":    true,
-	"vi":     true,
-	"nano":   true,
-	"hx":     true,
-	"helix":  true,
-	"micro":  true,
-	"joe":    true,
-	"kak":    true,
-	"less":   true,
-	"emacs":  false, // emacs launches GUI by default unless -nw is passed
+	"nvim":  true,
+	"vim":   true,
+	"vi":    true,
+	"nano":  true,
+	"hx":    true,
+	"helix": true,
+	"micro": true,
+	"joe":   true,
+	"kak":   true,
+	"less":  true,
+	"emacs": false, // emacs launches GUI by default unless -nw is passed
 }
 
 func isTerminalOnlyCommand(argv []string) bool {

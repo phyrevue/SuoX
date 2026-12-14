@@ -26,11 +26,11 @@ func TestBundleDownloadCommandUnderShBashAndFish(t *testing.T) {
 
 	dir := t.TempDir()
 	files := map[string][]byte{
-		filepath.Join(dir, "Q000000001.dat"):         bytes.Repeat([]byte("A"), 34*1024),
-		filepath.Join(dir, "file with spaces.dat"):   []byte("space payload"),
-		filepath.Join(dir, "quote'dollar$.txt"):      []byte("quote payload"),
-		filepath.Join(dir, "中文文件名.log"):              []byte("unicode payload"),
-		filepath.Join(dir, "empty.dat"):              {},
+		filepath.Join(dir, "Q000000001.dat"):       bytes.Repeat([]byte("A"), 34*1024),
+		filepath.Join(dir, "file with spaces.dat"): []byte("space payload"),
+		filepath.Join(dir, "quote'dollar$.txt"):    []byte("quote payload"),
+		filepath.Join(dir, "中文文件名.log"):            []byte("unicode payload"),
+		filepath.Join(dir, "empty.dat"):            {},
 	}
 	var pathList strings.Builder
 	wantHash := make(map[string]string, len(files))
