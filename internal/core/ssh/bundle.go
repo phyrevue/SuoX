@@ -53,7 +53,7 @@ func BundleUploadCommand(hashTool string) (string, error) {
 	return `/bin/sh -c 'IFS= read -r dst || exit 1; IFS= read -r bid || exit 1; IFS= read -r pol || exit 1; ` +
 		`stage="$dst/.tuu-bundle.$bid"; mkdir -p "$stage" || exit 1; ` +
 		`cleanup() { rm -rf -- "$stage"; }; trap cleanup EXIT INT TERM; ` +
-		`(cd "$stage" && tar -xf -) || exit 1; cd "$stage" || exit 1; [ -f manifest ] || exit 1; ` +
+		`(cd "$stage" && tar -xmf -) || exit 1; cd "$stage" || exit 1; [ -f manifest ] || exit 1; ` +
 		`set --; while read -r idx exp; do IFS= read -r name || break; [ -f "$idx" ] && set -- "$@" "$idx"; done < manifest; ` +
 		`if [ "$#" -gt 0 ]; then ` + hashCmd + `; else : > hashes; fi; ` +
 		`exec 3< hashes; ` +

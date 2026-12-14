@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBundleDownloadCommandUnderShBashAndFish(t *testing.T) {
@@ -228,12 +229,19 @@ func TestBundleUploadCommandVerifiesHashesPoliciesAndCleansStage(t *testing.T) {
 				}
 			}
 
-			// Verify contents and untouched skipped/failed targets.
+			// Verify contents, server-clock mtime (even when tar header ModTime is zero),
+			// and untouched skipped/failed targets.
 			for _, c := range cases {
 				if c.wantCode == "OK" {
-					got, err := os.ReadFile(filepath.Join(dstDir, c.name))
+					dstPath := filepath.Join(dstDir, c.name)
+					got, err := os.ReadFile(dstPath)
 					if err != nil || !bytes.Equal(got, c.data) {
 						t.Fatalf("uploaded %s mismatch: err=%v", c.name, err)
+					}
+					if st, err := os.Stat(dstPath); err != nil {
+						t.Fatal(err)
+					} else if age := time.Since(st.ModTime()); age > time.Hour || age < -time.Hour {
+						t.Fatalf("uploaded %s has unexpected mtime %v despite tar -xmf", c.name, st.ModTime())
 					}
 				}
 			}
