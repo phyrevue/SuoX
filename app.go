@@ -450,7 +450,9 @@ func (a *App) ConnectSite(siteID string, secretOverride string) ConnectResult {
 	if err != nil {
 		return ConnectResult{Error: err.Error()}
 	}
-	sess, err := a.pool.Connect(a.ctx, site, secretOverride)
+	cctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	defer cancel()
+	sess, err := a.pool.Connect(cctx, site, secretOverride)
 	if err != nil {
 		var hkErr *sshpool.HostKeyError
 		if errors.As(err, &hkErr) {
@@ -460,7 +462,7 @@ func (a *App) ConnectSite(siteID string, secretOverride string) ConnectResult {
 	}
 	initDir := site.DefaultRemoteDir
 	if initDir == "" {
-		if pwd, err := sess.SFTP.Getwd(); err == nil && pwd != "" {
+		if pwd, err := sess.FS.Getwd(cctx); err == nil && pwd != "" {
 			initDir = pwd
 		} else {
 			initDir = "/"
@@ -523,7 +525,9 @@ func (a *App) ReconnectSite(siteID string) ConnectResult {
 
 func (a *App) ListDir(endpointID, dirPath string) ([]vfs.Entry, error) {
 	return withReadReconnect(a, a.ctx, endpointID, func(ep transfer.EndpointInfo) ([]vfs.Entry, error) {
-		return ep.FS.List(a.ctx, dirPath)
+		lctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+		defer cancel()
+		return ep.FS.List(lctx, dirPath)
 	})
 }
 

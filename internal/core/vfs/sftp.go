@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -167,23 +168,78 @@ func mapSftpErr(err error) error {
 	return err
 }
 
+// awaitSFTP runs a blocking pkg/sftp call while honoring ctx cancellation/deadline.
+// Because pkg/sftp has no per-request timeout, if ctx expires the wedged SFTP
+// client is closed immediately so the blocked goroutine unblocks instead of hanging
+// until the OS TCP retransmit timeout (~15 min).
+func awaitSFTP[T any](ctx context.Context, client *sftp.Client, op func() (T, error)) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return zero, fmt.Errorf("sftp request timed out: %w", ErrConnectionTimeout)
+		}
+		return zero, err
+	}
+	type opResult struct {
+		val T
+		err error
+	}
+	ch := make(chan opResult, 1)
+	go func() {
+		v, err := op()
+		ch <- opResult{val: v, err: err}
+	}()
+	select {
+	case r := <-ch:
+		return r.val, r.err
+	case <-ctx.Done():
+		go func() { _ = client.Close() }()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return zero, fmt.Errorf("sftp request timed out: %w", ErrConnectionTimeout)
+		}
+		return zero, ctx.Err()
+	}
+}
+
+// Getwd returns the SFTP session's initial working directory within ctx's deadline.
+func (s *SftpFS) Getwd(ctx context.Context) (string, error) {
+	pwd, err := awaitSFTP(ctx, s.client, func() (string, error) {
+		return s.client.Getwd()
+	})
+	if err != nil {
+		return "", mapSftpErr(err)
+	}
+	return pwd, nil
+}
+
+// CheckAlive probes both the SSH transport and SFTP subsystem within ctx's deadline.
+func (s *SftpFS) CheckAlive(ctx context.Context) error {
+	_, err := s.Getwd(ctx)
+	return err
+}
+
+const sftpSymlinkStatWorkers = 8
+
 func (s *SftpFS) List(ctx context.Context, dir string) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	dir = s.CleanPath(dir)
-	infos, err := s.client.ReadDir(dir)
+	infos, err := awaitSFTP(ctx, s.client, func() ([]os.FileInfo, error) {
+		return s.client.ReadDir(dir)
+	})
 	if err != nil {
 		return nil, mapSftpErr(err)
 	}
-	entries := make([]Entry, 0, len(infos))
-	for _, info := range infos {
+	entries := make([]Entry, len(infos))
+	var symlinkIndices []int
+	for i, info := range infos {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		fullPath := path.Join(dir, info.Name())
 		isSymlink := info.Mode()&os.ModeSymlink != 0
-		entry := Entry{
+		entries[i] = Entry{
 			Name:        info.Name(),
 			Path:        fullPath,
 			IsDir:       info.IsDir(),
@@ -193,15 +249,50 @@ func (s *SftpFS) List(ctx context.Context, dir string) ([]Entry, error) {
 			ModTimeUnix: info.ModTime().Unix(),
 		}
 		if isSymlink {
-			if target, err := s.client.ReadLink(fullPath); err == nil {
-				entry.LinkTarget = target
-			}
-			if st, err := s.client.Stat(fullPath); err == nil {
-				entry.IsDir = st.IsDir()
-				entry.Size = st.Size()
-			}
+			symlinkIndices = append(symlinkIndices, i)
 		}
-		entries = append(entries, entry)
+	}
+	if len(symlinkIndices) > 0 {
+		workers := min(sftpSymlinkStatWorkers, len(symlinkIndices))
+		jobs := make(chan int, len(symlinkIndices))
+		for _, idx := range symlinkIndices {
+			jobs <- idx
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					fullPath := entries[idx].Path
+					if target, rerr := awaitSFTP(ctx, s.client, func() (string, error) {
+						return s.client.ReadLink(fullPath)
+					}); rerr == nil {
+						entries[idx].LinkTarget = target
+					}
+					if ctx.Err() != nil {
+						return
+					}
+					if st, serr := awaitSFTP(ctx, s.client, func() (os.FileInfo, error) {
+						return s.client.Stat(fullPath)
+					}); serr == nil {
+						entries[idx].IsDir = st.IsDir()
+						entries[idx].Size = st.Size()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("sftp list timed out: %w", ErrConnectionTimeout)
+			}
+			return nil, err
+		}
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].IsDir != entries[j].IsDir {
@@ -217,7 +308,9 @@ func (s *SftpFS) Stat(ctx context.Context, p string) (Entry, error) {
 		return Entry{}, err
 	}
 	p = s.CleanPath(p)
-	linfo, err := s.client.Lstat(p)
+	linfo, err := awaitSFTP(ctx, s.client, func() (os.FileInfo, error) {
+		return s.client.Lstat(p)
+	})
 	if err != nil {
 		return Entry{}, mapSftpErr(err)
 	}
@@ -232,10 +325,14 @@ func (s *SftpFS) Stat(ctx context.Context, p string) (Entry, error) {
 		ModTimeUnix: linfo.ModTime().Unix(),
 	}
 	if isSymlink {
-		if target, err := s.client.ReadLink(p); err == nil {
+		if target, err := awaitSFTP(ctx, s.client, func() (string, error) {
+			return s.client.ReadLink(p)
+		}); err == nil {
 			entry.LinkTarget = target
 		}
-		if st, err := s.client.Stat(p); err == nil {
+		if st, err := awaitSFTP(ctx, s.client, func() (os.FileInfo, error) {
+			return s.client.Stat(p)
+		}); err == nil {
 			entry.IsDir = st.IsDir()
 			entry.Size = st.Size()
 		}

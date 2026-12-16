@@ -130,6 +130,7 @@ type Manager struct {
 	lastPrune   time.Time
 	pruneMu     sync.Mutex
 	pruneWG     sync.WaitGroup
+	watchWG     sync.WaitGroup
 }
 
 func resolveAndMigrateEditCache(baseCacheDir string) string {
@@ -311,6 +312,7 @@ func (m *Manager) OpenRemoteFile(ctx context.Context, endpointID, remotePath, ed
 		Message:    "Opened in local editor; changes will upload automatically on save",
 	})
 
+	m.watchWG.Add(1)
 	go m.watchLoop(watchCtx, sess)
 	m.maybePruneRuntime()
 	return info, nil
@@ -366,8 +368,9 @@ func (m *Manager) CloseAll() {
 	for _, id := range ids {
 		m.StopSession(id)
 	}
-	// Briefly wait for stopped watch loops to write clean-session markers and any
-	// in-flight background cache prune to finish before shutdown or test teardown.
+	// Briefly wait for all stopped watch loops (including sessions stopped earlier
+	// via StopSession) to finish writing clean-session markers and any in-flight
+	// background cache prune to finish before shutdown or test teardown.
 	done := make(chan struct{})
 	go func() {
 		for _, s := range sessions {
@@ -375,6 +378,7 @@ func (m *Manager) CloseAll() {
 				<-s.done
 			}
 		}
+		m.watchWG.Wait()
 		m.pruneWG.Wait()
 		close(done)
 	}()
@@ -392,6 +396,7 @@ func (m *Manager) watchLoop(ctx context.Context, sess *activeSession) {
 		if sess.done != nil {
 			close(sess.done)
 		}
+		m.watchWG.Done()
 	}()
 	interval := m.PollInterval
 	if interval <= 0 {

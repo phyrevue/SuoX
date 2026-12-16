@@ -215,7 +215,7 @@ func (p *Pool) dialDedicatedWithHostKey(ctx context.Context, site store.Site, se
 		port = 22
 	}
 	addr := net.JoinHostPort(site.Host, fmt.Sprintf("%d", port))
-	dialer := &net.Dialer{Timeout: 12 * time.Second}
+	dialer := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 15 * time.Second}
 	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("tcp dial %s: %w", addr, err)
@@ -234,11 +234,28 @@ func (p *Pool) Connect(ctx context.Context, site store.Site, secretOverride stri
 	defer lock.Unlock()
 
 	p.mu.RLock()
-	if existing, ok := p.sessions[site.ID]; ok {
-		p.mu.RUnlock()
-		return existing, nil
-	}
+	existing, ok := p.sessions[site.ID]
 	p.mu.RUnlock()
+	if ok {
+		// Verify both the SSH transport and SFTP subsystem are actually responding
+		// before reusing a cached session (catches silent NAT drops or wedged sftp-server).
+		if existing.FS != nil {
+			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			err := existing.FS.CheckAlive(probeCtx)
+			cancel()
+			if err == nil {
+				return existing, nil
+			}
+			p.mu.Lock()
+			if cur, still := p.sessions[site.ID]; still && cur == existing {
+				delete(p.sessions, site.ID)
+			}
+			p.mu.Unlock()
+			p.closeSession(existing)
+		} else {
+			return existing, nil
+		}
+	}
 
 	return p.dialAndRegisterLocked(ctx, site, secretOverride)
 }
@@ -456,7 +473,7 @@ func (p *Pool) CloseAll() {
 }
 
 func (p *Pool) keepaliveLoop(ctx context.Context, site store.Site, secretOverride string, sess *ManagedSession) {
-	ticker := time.NewTicker(25 * time.Second)
+	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	missed := 0
 	for {
@@ -464,9 +481,9 @@ func (p *Pool) keepaliveLoop(ctx context.Context, site store.Site, secretOverrid
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := sendKeepalive(sess.Client, 10*time.Second); err != nil {
+			if err := sendKeepalive(sess.Client, 8*time.Second); err != nil {
 				missed++
-				if missed >= 3 {
+				if missed >= 2 {
 					// Notify queue to suspend active tasks before dropping dead session & reconnecting.
 					p.mu.RLock()
 					dcb := p.onDisconnect
@@ -565,6 +582,7 @@ func IsConnectionLostError(err error) bool {
 	if errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, vfs.ErrConnectionTimeout) ||
 		errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
 		errors.Is(err, sftp.ErrSSHFxNoConnection) ||
 		errors.Is(err, syscall.EPIPE) ||

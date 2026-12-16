@@ -5,6 +5,7 @@ import { selectableSyncEntries, selectedSyncEntries } from '../src/utils/syncSel
 import { buildBreadcrumbs, collapseBreadcrumbs } from '../src/utils/breadcrumbs.ts';
 import { DEFAULT_COLUMN_CONFIG, resizeColumnPair } from '../src/utils/columns.ts';
 import { getStoredPref, setStoredPref } from '../src/utils/storage.ts';
+import { moveTabBetweenPanes } from '../src/utils/tabOrder.ts';
 import { classifyFileIcon } from '../src/utils/fileIcon.ts';
 import { hasFileExtension } from '../src/utils/format.ts';
 import {
@@ -223,4 +224,53 @@ test('getStoredPref and setStoredPref migrate legacy tuu-sftp-* keys to suox-*',
   setStoredPref('font-size', '14', storage);
   assert.equal(map.get('suox-font-size'), '14');
   assert.equal(map.has('tuu-sftp-font-size'), false);
+});
+
+test('moveTabBetweenPanes reorders within a pane and moves tabs across panes safely', () => {
+  const mk = (id) => ({ id });
+  let fallbackCounter = 0;
+  const makeFallback = () => ({ id: `fb-${++fallbackCounter}` });
+
+  // 1. Reorder within left pane (move a after c => [b, c, a]).
+  const s1 = moveTabBetweenPanes(
+    { leftTabs: [mk('a'), mk('b'), mk('c')], rightTabs: [mk('r1')], leftActiveId: 'a', rightActiveId: 'r1' },
+    'left',
+    'a',
+    'left',
+    3,
+    makeFallback,
+  );
+  assert.equal(s1.changed, true);
+  assert.deepEqual(s1.leftTabs.map((t) => t.id), ['b', 'c', 'a']);
+  assert.equal(s1.leftActiveId, 'a');
+
+  // 2. Same-slot drop is a no-op.
+  const noop = moveTabBetweenPanes(s1, 'left', 'b', 'left', 1, makeFallback);
+  assert.equal(noop.changed, false);
+
+  // 3. Move active tab from left to right at index 0.
+  const s2 = moveTabBetweenPanes(s1, 'left', 'a', 'right', 0, makeFallback);
+  assert.equal(s2.changed, true);
+  assert.deepEqual(s2.leftTabs.map((t) => t.id), ['b', 'c']);
+  assert.equal(s2.leftActiveId, 'c');
+  assert.deepEqual(s2.rightTabs.map((t) => t.id), ['a', 'r1']);
+  assert.equal(s2.rightActiveId, 'a');
+  assert.equal(s2.spawnedFallback, undefined);
+
+  // 4. Moving the sole remaining tab from right to left spawns a fallback tab in right.
+  const s3 = moveTabBetweenPanes(
+    { leftTabs: [mk('l1')], rightTabs: [mk('only-r')], leftActiveId: 'l1', rightActiveId: 'only-r' },
+    'right',
+    'only-r',
+    'left',
+    1,
+    makeFallback,
+  );
+  assert.equal(s3.changed, true);
+  assert.deepEqual(s3.leftTabs.map((t) => t.id), ['l1', 'only-r']);
+  assert.equal(s3.leftActiveId, 'only-r');
+  assert.deepEqual(s3.rightTabs.map((t) => t.id), ['fb-1']);
+  assert.equal(s3.rightActiveId, 'fb-1');
+  assert.equal(s3.spawnedFallback?.side, 'right');
+  assert.equal(s3.spawnedFallback?.tab.id, 'fb-1');
 });

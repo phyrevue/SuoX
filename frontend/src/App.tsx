@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from './api/bridge';
 import { getStoredPref, setStoredPref } from './utils/storage';
+import { moveTabBetweenPanes } from './utils/tabOrder';
 import { COMPLETED_STATES, STOPPED_STATES } from './constants/states';
 import { FILE_ROW_HEIGHT } from './constants/ui';
 import { transferStore } from './state/transferStore';
@@ -301,7 +302,7 @@ export const App: React.FC = () => {
           (side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs).find((x) => x.id === tabId)?.title ||
           endpointId;
         const friendlyErr =
-          endpointId.startsWith('sftp:') && /is not connected|connection lost|broken pipe|connection reset|unexpected eof/i.test(rawErr)
+          endpointId.startsWith('sftp:') && /is not connected|connection lost|broken pipe|connection reset|unexpected eof|timed out|timeout/i.test(rawErr)
             ? uiRef.current.t('siteDisconnectedBanner', { site: siteName })
             : rawErr;
         updateTab(side, tabId, (cur) => isLatest() ? ({
@@ -488,7 +489,11 @@ export const App: React.FC = () => {
         const list = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
         for (const tab of list) {
           if (tab.endpointId === endpointId) {
-            updateTab(side, tab.id, (cur) => (cur.error ? cur : { ...cur, error: msg }));
+            updateTab(side, tab.id, (cur) => ({
+              ...cur,
+              loading: false,
+              error: cur.error || msg,
+            }));
           }
         }
       }
@@ -506,7 +511,7 @@ export const App: React.FC = () => {
       for (const side of ['left', 'right'] as const) {
         const list = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
         for (const tab of list) {
-          if (tab.endpointId === endpointId && tab.error && !tab.loading) {
+          if (tab.endpointId === endpointId && (tab.error || (tab.loading && tab.entries.length === 0))) {
             void loadDirectory(side, tab.id, tab.endpointId, tab.path, false);
           }
         }
@@ -775,6 +780,40 @@ export const App: React.FC = () => {
     [getActiveTab, uiRequests],
   );
 
+  const handleMoveTab = useCallback(
+    (fromSide: 'left' | 'right', tabId: string, toSide: 'left' | 'right', targetIndex: number) => {
+      const snapshot = tabsRef.current;
+      const movedTab = (fromSide === 'left' ? snapshot.leftTabs : snapshot.rightTabs).find((t) => t.id === tabId);
+      const res = moveTabBetweenPanes(
+        snapshot,
+        fromSide,
+        tabId,
+        toSide,
+        targetIndex,
+        () => makeLocalTab(uiRef.current.homeDir),
+      );
+      if (!res.changed) return;
+
+      setLeftTabs(res.leftTabs);
+      setRightTabs(res.rightTabs);
+      setLeftActiveId(res.leftActiveId);
+      setRightActiveId(res.rightActiveId);
+      setActiveSide(toSide);
+
+      if (res.spawnedFallback) {
+        const { side, tab: fb } = res.spawnedFallback;
+        void loadDirectory(side, fb.id, 'local', fb.path, false);
+      }
+      // If a tab was mid-loading when moved across panes, re-dispatch loadDirectory
+      // against its new pane so its result updates the destination tab list.
+      if (fromSide !== toSide && movedTab?.loading) {
+        directoryRequests.invalidate(movedTab.id);
+        void loadDirectory(toSide, movedTab.id, movedTab.endpointId, movedTab.path, false);
+      }
+    },
+    [directoryRequests, loadDirectory],
+  );
+
   const handleCloseTab = useCallback(
     (side: 'left' | 'right', tabId: string) => {
       const { leftTabs: lt, rightTabs: rt, leftActiveId: la, rightActiveId: ra } = tabsRef.current;
@@ -820,6 +859,7 @@ export const App: React.FC = () => {
         onFocusPane: () => setActiveSide(side),
         onSelectTab: (tabId) => (side === 'left' ? setLeftActiveId : setRightActiveId)(tabId),
         onCloseTab: (tabId) => handleCloseTab(side, tabId),
+        onMoveTab: handleMoveTab,
         onNewLocalTab: () => handleNewLocalTab(side),
         onOpenConnectMenu: () => {
           setActiveSide(side);
@@ -832,7 +872,7 @@ export const App: React.FC = () => {
           const list = side === 'left' ? tabsRef.current.leftTabs : tabsRef.current.rightTabs;
           const cur = list.find((x) => x.id === tabId);
           if (!cur) return;
-          if (cur.endpointId.startsWith('sftp:') && cur.error) {
+          if (cur.endpointId.startsWith('sftp:') && (cur.error || cur.loading)) {
             void reconnectTabInSide(side, cur);
           } else {
             void loadDirectory(side, tabId, cur.endpointId, cur.path, false);
@@ -887,6 +927,7 @@ export const App: React.FC = () => {
       handleNewLocalTab,
       handleOpenWith,
       handleSortChange,
+      handleMoveTab,
       handleTransferPaths,
       loadDirectory,
       navigateWithSync,

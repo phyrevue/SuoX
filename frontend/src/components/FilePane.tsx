@@ -54,10 +54,36 @@ export interface DragPayload {
   paths: string[];
 }
 
+const TAB_DRAG_MIME = 'application/x-suox-tab';
+
+// Shared in-memory drag state as a reliable fallback alongside DataTransfer
+// because WebKitGTK can omit custom MIME types during dragover events.
+let activeTabDrag: { fromSide: 'left' | 'right'; tabId: string } | null = null;
+
+function isTabDragEvent(e: React.DragEvent): boolean {
+  return activeTabDrag !== null || e.dataTransfer.types.includes(TAB_DRAG_MIME);
+}
+
+function readTabDragPayload(e: React.DragEvent): { fromSide: 'left' | 'right'; tabId: string } | null {
+  try {
+    const raw = e.dataTransfer.getData(TAB_DRAG_MIME);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { fromSide?: string; tabId?: string };
+      if ((parsed.fromSide === 'left' || parsed.fromSide === 'right') && typeof parsed.tabId === 'string') {
+        return { fromSide: parsed.fromSide, tabId: parsed.tabId };
+      }
+    }
+  } catch {
+    // Fall back to in-memory drag state.
+  }
+  return activeTabDrag;
+}
+
 export interface PaneHandlers {
   onFocusPane: () => void;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onMoveTab: (fromSide: 'left' | 'right', tabId: string, toSide: 'left' | 'right', targetIndex: number) => void;
   onNewLocalTab: () => void;
   onOpenConnectMenu: () => void;
   onNavigate: (tabId: string, newPath: string) => void;
@@ -245,6 +271,8 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
   const [collapsedMenuOpen, setCollapsedMenuOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [dropRowPath, setDropRowPath] = useState<string | null>(null);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [tabDropIndex, setTabDropIndex] = useState<number | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
@@ -366,6 +394,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
 
   const handleDropIntoDir = useCallback(
     (e: React.DragEvent, targetDir: string) => {
+      if (isTabDragEvent(e)) return;
       e.preventDefault();
       e.stopPropagation();
       setDragOver(false);
@@ -389,6 +418,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
   );
 
   const handlePaneDragOver = useCallback((e: React.DragEvent, targetDir?: string) => {
+    if (isTabDragEvent(e)) return;
     if (!e.dataTransfer.types.includes('application/x-suox')) return;
     e.preventDefault();
     if (targetDir !== undefined) {
@@ -621,21 +651,95 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
       className="relative flex flex-col h-full min-w-0 bg-[var(--bg-canvas)] border rounded-[4px] overflow-hidden transition-colors"
       style={{ borderColor: active ? 'var(--accent-border)' : 'var(--border-subtle)' }}
     >
-      {/* Multi-Tab Bar */}
-      <div className="h-8 flex items-end gap-1 px-1.5 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:h-1 shrink-0 select-none">
-        {tabs.map((item) => {
+      {/* Multi-Tab Bar (supports drag-to-reorder within a pane and cross-pane tab transfer) */}
+      <div
+        onDragOver={(e) => {
+          if (!isTabDragEvent(e)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          setTabDropIndex((cur) => (cur === tabs.length ? cur : tabs.length));
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setTabDropIndex(null);
+          }
+        }}
+        onDrop={(e) => {
+          if (!isTabDragEvent(e)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const payload = readTabDragPayload(e);
+          const targetIdx = tabDropIndex ?? tabs.length;
+          activeTabDrag = null;
+          setDraggingTabId(null);
+          setTabDropIndex(null);
+          if (payload) {
+            handlers.onMoveTab(payload.fromSide, payload.tabId, side, targetIdx);
+          }
+        }}
+        className={`h-8 flex items-end gap-1 px-1.5 border-b border-[var(--border-subtle)] overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:h-1 shrink-0 select-none transition-colors ${
+          tabDropIndex !== null ? 'bg-blue-500/10' : 'bg-[var(--bg-surface)]'
+        }`}
+      >
+        {tabs.map((item, idx) => {
           const isCur = item.id === tab.id;
           const remote = item.endpointId !== 'local';
+          const isDragging = draggingTabId === item.id;
+          const showLeftMarker = tabDropIndex === idx;
+          const showRightMarker = idx === tabs.length - 1 && tabDropIndex === tabs.length;
           return (
             <div
               key={item.id}
+              draggable
               onClick={() => handlers.onSelectTab(item.id)}
-              className={`group flex items-center gap-1.5 px-2.5 h-7 text-xs leading-none rounded-t-md cursor-pointer border-t border-x max-w-[180px] shrink-0 transition-colors ${
+              onDragStart={(e) => {
+                e.stopPropagation();
+                activeTabDrag = { fromSide: side, tabId: item.id };
+                setDraggingTabId(item.id);
+                e.dataTransfer.setData(TAB_DRAG_MIME, JSON.stringify({ fromSide: side, tabId: item.id }));
+                e.dataTransfer.effectAllowed = 'move';
+              }}
+              onDragEnd={() => {
+                activeTabDrag = null;
+                setDraggingTabId(null);
+                setTabDropIndex(null);
+              }}
+              onDragOver={(e) => {
+                if (!isTabDragEvent(e)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = e.currentTarget.getBoundingClientRect();
+                const nextIdx = e.clientX < rect.left + rect.width / 2 ? idx : idx + 1;
+                setTabDropIndex((cur) => (cur === nextIdx ? cur : nextIdx));
+              }}
+              onDrop={(e) => {
+                if (!isTabDragEvent(e)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const payload = readTabDragPayload(e);
+                const rect = e.currentTarget.getBoundingClientRect();
+                const targetIdx = e.clientX < rect.left + rect.width / 2 ? idx : idx + 1;
+                activeTabDrag = null;
+                setDraggingTabId(null);
+                setTabDropIndex(null);
+                if (payload) {
+                  handlers.onMoveTab(payload.fromSide, payload.tabId, side, targetIdx);
+                }
+              }}
+              className={`relative group flex items-center gap-1.5 px-2.5 h-7 text-xs leading-none rounded-t-md cursor-pointer border-t border-x max-w-[180px] shrink-0 transition-colors ${
                 isCur
                   ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-strong)] font-medium'
                   : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-              }`}
+              } ${isDragging ? 'opacity-45' : ''}`}
             >
+              {showLeftMarker && (
+                <span className="pointer-events-none absolute -left-[3px] top-1 bottom-1 w-0.5 rounded-full bg-blue-500" />
+              )}
+              {showRightMarker && (
+                <span className="pointer-events-none absolute -right-[3px] top-1 bottom-1 w-0.5 rounded-full bg-blue-500" />
+              )}
               {remote ? (
                 <Server className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
               ) : (
@@ -644,6 +748,8 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
               <span className="truncate">{remote ? item.title : t('localTabTitle')}</span>
               {tabs.length > 1 && (
                 <button
+                  draggable={false}
+                  onDragStart={(ev) => ev.preventDefault()}
                   onClick={(ev) => {
                     ev.stopPropagation();
                     handlers.onCloseTab(item.id);

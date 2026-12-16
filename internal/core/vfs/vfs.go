@@ -20,11 +20,12 @@ const (
 const SampleChunkSize int64 = 64 * 1024
 
 var (
-	ErrUnsupported    = errors.New("vfs: operation not supported")
-	ErrNotFound       = errors.New("vfs: path not found")
-	ErrPermission     = errors.New("vfs: permission denied")
-	ErrAlreadyExists  = errors.New("vfs: target already exists")
-	ErrGenericFailure = errors.New("vfs: generic failure")
+	ErrUnsupported       = errors.New("vfs: operation not supported")
+	ErrNotFound          = errors.New("vfs: path not found")
+	ErrPermission        = errors.New("vfs: permission denied")
+	ErrAlreadyExists     = errors.New("vfs: target already exists")
+	ErrGenericFailure    = errors.New("vfs: generic failure")
+	ErrConnectionTimeout = errors.New("vfs: connection timed out")
 )
 
 type Entry struct {

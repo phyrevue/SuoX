@@ -29,6 +29,7 @@ func TestIsConnectionLostError(t *testing.T) {
 		io.EOF,
 		io.ErrUnexpectedEOF,
 		net.ErrClosed,
+		vfs.ErrConnectionTimeout,
 		sftp.ErrSSHFxConnectionLost,
 		sftp.ErrSSHFxNoConnection,
 		syscall.EPIPE,
@@ -280,6 +281,24 @@ func TestPoolReconnectRecoversDroppedAndStaleSessions(t *testing.T) {
 	}
 	if _, err := sess3.FS.List(ctx, tmp); err != nil {
 		t.Fatalf("list after evicted reconnect: %v", err)
+	}
+
+	// 4. Pool.Connect must probe cached session liveness and transparently replace a dead one
+	// instead of returning a zombie session that hangs ListDir.
+	srv.DropAllConnections()
+	dialsBeforeConnect := srv.dials.Load()
+	sess4, err := pool.Connect(ctx, site, "")
+	if err != nil {
+		t.Fatalf("Connect after silent drop: %v", err)
+	}
+	if sess4 == sess3 {
+		t.Fatalf("Connect returned stale zombie session instead of dialing a fresh one")
+	}
+	if srv.dials.Load()-dialsBeforeConnect != 1 {
+		t.Fatalf("expected 1 fresh dial on Connect after silent drop, got %d", srv.dials.Load()-dialsBeforeConnect)
+	}
+	if _, err := sess4.FS.List(ctx, tmp); err != nil {
+		t.Fatalf("list after Connect replacement: %v", err)
 	}
 }
 

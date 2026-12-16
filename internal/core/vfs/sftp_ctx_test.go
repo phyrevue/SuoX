@@ -116,5 +116,34 @@ func TestWriteAtUnblocksOnCancelDespiteDeadConnection(t *testing.T) {
 	}
 }
 
+func TestListUnblocksOnTimeoutDespiteDeadConnection(t *testing.T) {
+	fs, sc := newStallableSftpFS(t)
+	sc.stalled.Store(true)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := fs.List(ctx, ".")
+	if !errors.Is(err, ErrConnectionTimeout) {
+		t.Fatalf("List on black-holed connection must return ErrConnectionTimeout, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("List took %v to unblock", elapsed)
+	}
+}
+
+func TestCheckAliveFailsFastOnDeadConnection(t *testing.T) {
+	fs, sc := newStallableSftpFS(t)
+	if err := fs.CheckAlive(context.Background()); err != nil {
+		t.Fatalf("CheckAlive on healthy connection failed: %v", err)
+	}
+	sc.stalled.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if err := fs.CheckAlive(ctx); !errors.Is(err, ErrConnectionTimeout) {
+		t.Fatalf("CheckAlive on stalled connection must return ErrConnectionTimeout, got %v", err)
+	}
+}
+
 var _ io.ReadCloser = (*ctxFile)(nil)
 var _ WriteAtCloser = (*ctxFile)(nil)
