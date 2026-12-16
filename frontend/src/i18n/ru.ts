@@ -340,4 +340,20 @@ export const ru: Record<I18nKey, string> = {
   toastVaultUnlocked: 'Локальное зашифрованное хранилище разблокировано',
   toastSyncBrowseMiss: 'Синхронный просмотр: в другой панели нет {dir}',
   toastInitError: 'Ошибка инициализации: {err}',
+
+  // Archive compress & extract
+  ctxCompress: 'Сжать в архив…',
+  ctxExtractHere: 'Распаковать сюда',
+  ctxExtractToFolder: 'Распаковать в «{name}/»',
+  dlgCompressTitle: 'Сжать в архив',
+  dlgCompressNameLabel: 'Имя архива',
+  dlgCompressFormatLabel: 'Формат',
+  dlgCompressItemsSummary: 'Выбрано элементов: {count}',
+  dlgCompressConfirm: 'Сжать',
+  toastCompressing: 'Сжатие {name}...',
+  toastCompressed: 'Архив {name} создан',
+  toastCompressFailed: 'Ошибка сжатия: {err}',
+  toastExtracting: 'Распаковка {name}...',
+  toastExtracted: 'Архив {name} распакован',
+  toastExtractFailed: 'Ошибка распаковки: {err}',
 };

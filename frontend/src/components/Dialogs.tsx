@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, HardDrive, KeyRound, Search, Server, ShieldAlert, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Archive, HardDrive, KeyRound, Search, Server, ShieldAlert, Trash2, X } from 'lucide-react';
 import type { HostKeyError, Site } from '../types/models';
+import {
+  ARCHIVE_FORMATS,
+  type ArchiveFormat,
+  applyArchiveExtension,
+  defaultArchiveBaseName,
+} from '../utils/archive';
 import { useModalA11y } from '../utils/useModalA11y';
 import { useI18n } from '../i18n';
 
@@ -129,6 +135,144 @@ export const ConfirmDeleteDialog: React.FC<{
           </button>
         </div>
       </div>
+    </div>
+  );
+};
+
+export const CompressDialog: React.FC<{
+  entries: ReadonlyArray<{ name: string; isDir?: boolean }>;
+  currentDirName?: string;
+  onConfirm: (archiveName: string, format: ArchiveFormat) => void;
+  onCancel: () => void;
+}> = ({ entries, currentDirName, onConfirm, onCancel }) => {
+  const { t } = useI18n();
+  const [format, setFormat] = useState<ArchiveFormat>('tar.gz');
+  const [name, setName] = useState<string>(() =>
+    applyArchiveExtension(defaultArchiveBaseName(entries, currentDirName), 'tar.gz'),
+  );
+  const inputRef = useRef<HTMLInputElement>(null);
+  const containerRef = useRef<HTMLFormElement>(null);
+  useModalA11y(containerRef, onCancel);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    const suffix = `.${format}`;
+    if (el.value.toLowerCase().endsWith(suffix) && el.value.length > suffix.length) {
+      el.setSelectionRange(0, el.value.length - suffix.length);
+    } else {
+      el.select();
+    }
+    // Only pre-select on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSelectFormat = (nextFormat: ArchiveFormat) => {
+    setFormat(nextFormat);
+    setName((prev) => {
+      const base = prev.trim() || defaultArchiveBaseName(entries, currentDirName);
+      return applyArchiveExtension(base, nextFormat);
+    });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center z-50 p-4"
+      style={{ backgroundColor: 'var(--bg-overlay)' }}
+      onClick={onCancel}
+    >
+      <form
+        ref={containerRef}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          const finalName = applyArchiveExtension(name, format);
+          if (finalName) onConfirm(finalName, format);
+        }}
+        className={`max-w-md ${dialogClass}`}
+      >
+        <div className="flex items-center justify-between text-sm font-semibold">
+          <div className="flex items-center gap-2">
+            <Archive className="w-4 h-4 text-amber-500" />
+            <span>{t('dlgCompressTitle')}</span>
+          </div>
+          <button type="button" onClick={onCancel} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
+            {t('dlgCompressNameLabel')}
+          </label>
+          <input
+            ref={inputRef}
+            type="text"
+            autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="w-full h-8 px-3 text-xs font-mono rounded bg-[var(--bg-input)] border border-[var(--border-strong)] text-[var(--text-primary)] focus:outline-none focus:border-blue-500"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+            {t('dlgCompressFormatLabel')}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {ARCHIVE_FORMATS.map((fmt) => {
+              const active = format === fmt;
+              return (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => handleSelectFormat(fmt)}
+                  className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors ${
+                    active
+                      ? 'bg-blue-600 border-blue-600 text-white'
+                      : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  .{fmt}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <div className="text-[11px] text-[var(--text-muted)]">
+            {t('dlgCompressItemsSummary', { count: entries.length })}
+          </div>
+          <div className="max-h-24 overflow-auto p-2 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-muted)] space-y-0.5">
+            {entries.slice(0, 6).map((ent) => (
+              <div key={ent.name} className="truncate">
+                {ent.name}
+                {ent.isDir ? '/' : ''}
+              </div>
+            ))}
+            {entries.length > 6 && <div>... (+{entries.length - 6})</div>}
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-3 py-1 text-xs rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:opacity-90"
+          >
+            {t('dlgCancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={!name.trim()}
+            className="px-4 py-1 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40"
+          >
+            {t('dlgCompressConfirm')}
+          </button>
+        </div>
+      </form>
     </div>
   );
 };

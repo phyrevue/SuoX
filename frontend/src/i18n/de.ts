@@ -340,4 +340,20 @@ export const de: Record<I18nKey, string> = {
   toastVaultUnlocked: 'Lokaler verschlüsselter Tresor entsperrt',
   toastSyncBrowseMiss: 'Synchrones Browsen: {dir} existiert im gegenüberliegenden Bereich nicht',
   toastInitError: 'Initialisierungsfehler: {err}',
+
+  // Archive compress & extract
+  ctxCompress: 'Als Archiv komprimieren…',
+  ctxExtractHere: 'Hier entpacken',
+  ctxExtractToFolder: 'In „{name}/“ entpacken',
+  dlgCompressTitle: 'Als Archiv komprimieren',
+  dlgCompressNameLabel: 'Archivname',
+  dlgCompressFormatLabel: 'Format',
+  dlgCompressItemsSummary: '{count} Element(e) ausgewählt',
+  dlgCompressConfirm: 'Komprimieren',
+  toastCompressing: 'Komprimiere {name}...',
+  toastCompressed: 'Archiv {name} erstellt',
+  toastCompressFailed: 'Komprimierung fehlgeschlagen: {err}',
+  toastExtracting: 'Entpacke {name}...',
+  toastExtracted: '{name} entpackt',
+  toastExtractFailed: 'Entpacken fehlgeschlagen: {err}',
 };

@@ -349,6 +349,22 @@ export const zh = {
   toastVaultUnlocked: '本地加密凭据库已解锁',
   toastSyncBrowseMiss: '同步浏览：对侧不存在目录 {dir}',
   toastInitError: '初始化错误: {err}',
+
+  // Archive compress & extract
+  ctxCompress: '压缩为压缩包…',
+  ctxExtractHere: '解压到当前目录',
+  ctxExtractToFolder: '解压到文件夹「{name}/」',
+  dlgCompressTitle: '压缩为压缩包',
+  dlgCompressNameLabel: '压缩包文件名',
+  dlgCompressFormatLabel: '压缩格式',
+  dlgCompressItemsSummary: '已选择 {count} 个项目',
+  dlgCompressConfirm: '开始压缩',
+  toastCompressing: '正在压缩 {name}...',
+  toastCompressed: '已生成压缩包 {name}',
+  toastCompressFailed: '压缩失败: {err}',
+  toastExtracting: '正在解压 {name}...',
+  toastExtracted: '已解压 {name}',
+  toastExtractFailed: '解压失败: {err}',
 } as const;
 
 export type I18nKey = keyof typeof zh;

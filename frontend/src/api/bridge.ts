@@ -42,6 +42,14 @@ interface WailsAppBindings {
   CreateFile: (endpointID: string, parentDir: string, name: string) => Promise<void>;
   RenamePath: (endpointID: string, oldPath: string, newName: string) => Promise<void>;
   RemovePath: (endpointID: string, targetPath: string, recursive: boolean) => Promise<void>;
+  CompressEntries: (
+    endpointID: string,
+    dirPath: string,
+    names: string[],
+    archiveName: string,
+    format: string,
+  ) => Promise<string>;
+  ExtractArchive: (endpointID: string, archivePath: string, intoSubdir: boolean) => Promise<string>;
   EnqueueTransfer: (req: EnqueueRequest) => Promise<TransferTask>;
   ChooseSnapshotDirectory: (title: string) => Promise<string>;
   ListTasks: () => Promise<TransferTask[]>;
@@ -114,6 +122,10 @@ export const api = {
   createFile: (endpointID: string, parentDir: string, name: string) => app().CreateFile(endpointID, parentDir, name),
   renamePath: (endpointID: string, oldPath: string, newName: string) => app().RenamePath(endpointID, oldPath, newName),
   removePath: (endpointID: string, targetPath: string, recursive: boolean) => app().RemovePath(endpointID, targetPath, recursive),
+  compressEntries: (endpointID: string, dirPath: string, names: string[], archiveName: string, format: string) =>
+    app().CompressEntries(endpointID, dirPath, names, archiveName, format),
+  extractArchive: (endpointID: string, archivePath: string, intoSubdir: boolean) =>
+    app().ExtractArchive(endpointID, archivePath, intoSubdir),
   enqueueTransfer: (req: EnqueueRequest) => app().EnqueueTransfer(req),
   chooseSnapshotDirectory: (title: string) => app().ChooseSnapshotDirectory(title),
   listTasks: () => app().ListTasks(),

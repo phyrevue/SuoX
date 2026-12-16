@@ -23,6 +23,11 @@ import {
   resizeFloatingRect,
 } from '../src/utils/floatingWindow.ts';
 import { applyLiveViewChunk } from '../src/utils/liveViewText.ts';
+import {
+  applyArchiveExtension,
+  defaultArchiveBaseName,
+  parseArchiveName,
+} from '../src/utils/archive.ts';
 
 test('late directory success or error cannot displace newer navigation', async () => {
   const requests = createLatestRequests();
@@ -273,4 +278,44 @@ test('moveTabBetweenPanes reorders within a pane and moves tabs across panes saf
   assert.equal(s3.rightActiveId, 'fb-1');
   assert.equal(s3.spawnedFallback?.side, 'right');
   assert.equal(s3.spawnedFallback?.tab.id, 'fb-1');
+});
+
+test('archive filename parsing, default naming, and format extension switching', () => {
+  assert.deepEqual(parseArchiveName('bgw-workflow.tar.gz'), {
+    format: 'tar.gz',
+    ext: '.tar.gz',
+    stem: 'bgw-workflow',
+  });
+  assert.deepEqual(parseArchiveName('OUTPUT.LOG.GZ'), {
+    format: 'gz',
+    ext: '.gz',
+    stem: 'OUTPUT.LOG',
+  });
+  assert.deepEqual(parseArchiveName('backup.7z'), {
+    format: '7z',
+    ext: '.7z',
+    stem: 'backup',
+  });
+  assert.equal(parseArchiveName('.tar.gz'), null);
+  assert.equal(parseArchiveName('README.md'), null);
+
+  assert.equal(defaultArchiveBaseName([{ name: 'Si64', isDir: true }]), 'Si64');
+  assert.equal(defaultArchiveBaseName([{ name: 'report.pdf', isDir: false }]), 'report');
+  assert.equal(defaultArchiveBaseName([{ name: 'bgw-workflow.tar.gz', isDir: false }]), 'bgw-workflow');
+  assert.equal(
+    defaultArchiveBaseName(
+      [
+        { name: 'Si8', isDir: true },
+        { name: 'Si64', isDir: true },
+      ],
+      'PDEP-berkeleyGW',
+    ),
+    'PDEP-berkeleyGW',
+  );
+  assert.equal(defaultArchiveBaseName([{ name: 'a' }, { name: 'b' }], '/'), 'archive');
+
+  assert.equal(applyArchiveExtension('Si64', 'tar.gz'), 'Si64.tar.gz');
+  assert.equal(applyArchiveExtension('Si64.tar.gz', 'zip'), 'Si64.zip');
+  assert.equal(applyArchiveExtension('Si64.zip', 'tar.zst'), 'Si64.tar.zst');
+  assert.equal(applyArchiveExtension('   ', 'tar'), '');
 });

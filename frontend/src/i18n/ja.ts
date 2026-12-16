@@ -340,4 +340,20 @@ export const ja: Record<I18nKey, string> = {
   toastVaultUnlocked: 'ローカル暗号化ボールトを解除しました',
   toastSyncBrowseMiss: '同期ブラウズ：反対側にディレクトリ {dir} がありません',
   toastInitError: '初期化エラー: {err}',
+
+  // Archive compress & extract
+  ctxCompress: 'アーカイブに圧縮…',
+  ctxExtractHere: 'ここに展開',
+  ctxExtractToFolder: 'フォルダ「{name}/」に展開',
+  dlgCompressTitle: 'アーカイブに圧縮',
+  dlgCompressNameLabel: 'アーカイブファイル名',
+  dlgCompressFormatLabel: '形式',
+  dlgCompressItemsSummary: '{count} 件を選択中',
+  dlgCompressConfirm: '圧縮',
+  toastCompressing: '{name} を圧縮中...',
+  toastCompressed: 'アーカイブ {name} を作成しました',
+  toastCompressFailed: '圧縮に失敗しました: {err}',
+  toastExtracting: '{name} を展開中...',
+  toastExtracted: '{name} を展開しました',
+  toastExtractFailed: '展開に失敗しました: {err}',
 };

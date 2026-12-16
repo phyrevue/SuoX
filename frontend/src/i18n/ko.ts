@@ -340,4 +340,20 @@ export const ko: Record<I18nKey, string> = {
   toastVaultUnlocked: '로컬 암호화 금고 잠금이 해제되었습니다',
   toastSyncBrowseMiss: '동기 탐색: 반대쪽 패널에 {dir}이(가) 없습니다',
   toastInitError: '초기화 오류: {err}',
+
+  // Archive compress & extract
+  ctxCompress: '압축 파일로 만들기…',
+  ctxExtractHere: '여기에 압축 풀기',
+  ctxExtractToFolder: '"{name}/" 폴더에 압축 풀기',
+  dlgCompressTitle: '압축 파일 만들기',
+  dlgCompressNameLabel: '압축 파일 이름',
+  dlgCompressFormatLabel: '형식',
+  dlgCompressItemsSummary: '{count}개 항목 선택됨',
+  dlgCompressConfirm: '압축',
+  toastCompressing: '{name} 압축 중...',
+  toastCompressed: '압축 파일 {name} 생성 완료',
+  toastCompressFailed: '압축 실패: {err}',
+  toastExtracting: '{name} 압축 푸는 중...',
+  toastExtracted: '{name} 압축 풀기 완료',
+  toastExtractFailed: '압축 풀기 실패: {err}',
 };

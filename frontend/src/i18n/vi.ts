@@ -340,4 +340,20 @@ export const vi: Record<I18nKey, string> = {
   toastVaultUnlocked: 'Đã mở khóa kho mã hóa cục bộ',
   toastSyncBrowseMiss: 'Duyệt đồng bộ: khung đối diện không có {dir}',
   toastInitError: 'Lỗi khởi tạo: {err}',
+
+  // Archive compress & extract
+  ctxCompress: 'Nén thành tệp lưu trữ…',
+  ctxExtractHere: 'Giải nén tại đây',
+  ctxExtractToFolder: 'Giải nén vào "{name}/"',
+  dlgCompressTitle: 'Nén thành tệp lưu trữ',
+  dlgCompressNameLabel: 'Tên tệp nén',
+  dlgCompressFormatLabel: 'Định dạng',
+  dlgCompressItemsSummary: 'Đã chọn {count} mục',
+  dlgCompressConfirm: 'Nén',
+  toastCompressing: 'Đang nén {name}...',
+  toastCompressed: 'Đã tạo tệp nén {name}',
+  toastCompressFailed: 'Nén thất bại: {err}',
+  toastExtracting: 'Đang giải nén {name}...',
+  toastExtracted: 'Đã giải nén {name}',
+  toastExtractFailed: 'Giải nén thất bại: {err}',
 };

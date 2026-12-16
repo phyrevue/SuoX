@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"os"
 	"path/filepath"
@@ -262,5 +264,84 @@ func TestResolveAndMigrateAppStorageFromLegacyDir(t *testing.T) {
 	appDir2, dbPath2 := resolveAndMigrateAppStorage(cfgDir)
 	if appDir2 != wantDir || dbPath2 != wantDB {
 		t.Fatalf("second resolve = (%q, %q), want (%q, %q)", appDir2, dbPath2, wantDir, wantDB)
+	}
+}
+
+func TestLocalCompressAndExtractArchive(t *testing.T) {
+	a := newTestApp()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "proj", "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "proj", "main.txt"), []byte("hello archive"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes with space.md"), []byte("markdown body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject traversal/invalid archive and item names.
+	if _, err := a.CompressEntries("local", dir, []string{"../escape"}, "bad.zip", "zip"); err == nil {
+		t.Fatal("expected path traversal item name to be rejected")
+	}
+	if _, err := a.CompressEntries("local", dir, []string{"proj"}, "../escape.zip", "zip"); err == nil {
+		t.Fatal("expected path traversal archive name to be rejected")
+	}
+
+	for _, tc := range []struct {
+		format      string
+		archiveName string
+	}{
+		{format: "zip", archiveName: "bundle-zip"},
+		{format: "tar.gz", archiveName: "bundle-targz.tar.gz"},
+		{format: "tar", archiveName: "bundle-tar"},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			created, err := a.CompressEntries("local", dir, []string{"proj", "notes with space.md"}, tc.archiveName, tc.format)
+			if err != nil {
+				t.Fatalf("CompressEntries(%s) failed: %v", tc.format, err)
+			}
+			if _, err := os.Stat(created); err != nil {
+				t.Fatalf("created archive missing: %v", err)
+			}
+			// Duplicate target refuses overwrite.
+			if _, err := a.CompressEntries("local", dir, []string{"proj"}, filepath.Base(created), tc.format); err == nil {
+				t.Fatalf("expected duplicate archive %s to be rejected", created)
+			}
+
+			// Extract into subdir.
+			dstDir, err := a.ExtractArchive("local", created, true)
+			if err != nil {
+				t.Fatalf("ExtractArchive(%s, intoSubdir=true) failed: %v", tc.format, err)
+			}
+			gotMain, err := os.ReadFile(filepath.Join(dstDir, "proj", "main.txt"))
+			if err != nil || string(gotMain) != "hello archive" {
+				t.Fatalf("extracted proj/main.txt = %q (err=%v)", string(gotMain), err)
+			}
+			gotNote, err := os.ReadFile(filepath.Join(dstDir, "notes with space.md"))
+			if err != nil || string(gotNote) != "markdown body" {
+				t.Fatalf("extracted notes = %q (err=%v)", string(gotNote), err)
+			}
+		})
+	}
+
+	// Single-file .gz extract preserves source .gz file.
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, _ = gw.Write([]byte("gzip-only-payload"))
+	_ = gw.Close()
+	gzPath := filepath.Join(dir, "trace.log.gz")
+	if err := os.WriteFile(gzPath, gzBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ExtractArchive("local", gzPath, false); err != nil {
+		t.Fatalf("ExtractArchive(.gz) failed: %v", err)
+	}
+	gotGZ, err := os.ReadFile(filepath.Join(dir, "trace.log"))
+	if err != nil || string(gotGZ) != "gzip-only-payload" {
+		t.Fatalf("extracted trace.log = %q (err=%v)", string(gotGZ), err)
+	}
+	if _, err := os.Stat(gzPath); err != nil {
+		t.Fatalf("original trace.log.gz must remain intact: %v", err)
 	}
 }

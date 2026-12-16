@@ -340,4 +340,20 @@ export const zhTW: Record<I18nKey, string> = {
   toastVaultUnlocked: '本機加密憑證庫已解鎖',
   toastSyncBrowseMiss: '同步瀏覽：對側不存在目錄 {dir}',
   toastInitError: '初始化錯誤: {err}',
+
+  // Archive compress & extract
+  ctxCompress: '壓縮為壓縮檔…',
+  ctxExtractHere: '解壓縮至此目錄',
+  ctxExtractToFolder: '解壓縮至資料夾「{name}/」',
+  dlgCompressTitle: '壓縮為壓縮檔',
+  dlgCompressNameLabel: '壓縮檔名稱',
+  dlgCompressFormatLabel: '壓縮格式',
+  dlgCompressItemsSummary: '已選擇 {count} 個項目',
+  dlgCompressConfirm: '開始壓縮',
+  toastCompressing: '正在壓縮 {name}...',
+  toastCompressed: '已建立壓縮檔 {name}',
+  toastCompressFailed: '壓縮失敗: {err}',
+  toastExtracting: '正在解壓縮 {name}...',
+  toastExtracted: '已解壓縮 {name}',
+  toastExtractFailed: '解壓縮失敗: {err}',
 };

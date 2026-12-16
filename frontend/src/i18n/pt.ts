@@ -340,4 +340,20 @@ export const pt: Record<I18nKey, string> = {
   toastVaultUnlocked: 'Cofre criptografado local desbloqueado',
   toastSyncBrowseMiss: 'Navegação sincronizada: o painel oposto não possui {dir}',
   toastInitError: 'Erro de inicialização: {err}',
+
+  // Archive compress & extract
+  ctxCompress: 'Compactar em arquivo…',
+  ctxExtractHere: 'Extrair aqui',
+  ctxExtractToFolder: 'Extrair para "{name}/"',
+  dlgCompressTitle: 'Compactar em arquivo',
+  dlgCompressNameLabel: 'Nome do arquivo',
+  dlgCompressFormatLabel: 'Formato',
+  dlgCompressItemsSummary: '{count} item(ns) selecionado(s)',
+  dlgCompressConfirm: 'Compactar',
+  toastCompressing: 'Compactando {name}...',
+  toastCompressed: 'Arquivo {name} criado',
+  toastCompressFailed: 'Falha ao compactar: {err}',
+  toastExtracting: 'Extraindo {name}...',
+  toastExtracted: '{name} extraído',
+  toastExtractFailed: 'Falha ao extrair: {err}',
 };

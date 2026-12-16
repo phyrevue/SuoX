@@ -48,11 +48,13 @@ import { LiveViewModal } from './components/LiveViewModal';
 import { BrandLogo } from './components/BrandLogo';
 import {
   CommandPalette,
+  CompressDialog,
   ConfirmDeleteDialog,
   HostKeyDialog,
   InputDialog,
   VaultUnlockModal,
 } from './components/Dialogs';
+import type { ArchiveFormat } from './utils/archive';
 import { formatBytes, getVisibleSortedEntries, hasFileExtension, isSingleName, joinPath, parentDir } from './utils/format';
 import { loadColumnConfig, saveColumnConfig } from './utils/columns';
 import { createLatestRequests } from './utils/latestRequest';
@@ -151,6 +153,7 @@ export const App: React.FC = () => {
   const closeLiveView = useCallback(() => setLiveViewModal(null), []);
   const [renameModal, setRenameModal] = useState<{ side: 'left' | 'right'; tab: PaneTab; entry: Entry } | null>(null);
   const [deleteModal, setDeleteModal] = useState<{ side: 'left' | 'right'; tab: PaneTab; entries: Entry[] } | null>(null);
+  const [compressModal, setCompressModal] = useState<{ side: 'left' | 'right'; tab: PaneTab; entries: Entry[] } | null>(null);
   const [openWithModal, setOpenWithModal] = useState<{
     tab: PaneTab;
     entry: Entry;
@@ -746,6 +749,62 @@ export const App: React.FC = () => {
     [showToast],
   );
 
+  const handleExtractArchive = useCallback(
+    async (tab: PaneTab, entry: Entry, intoSubdir: boolean) => {
+      const translate = uiRef.current.t;
+      showToast(translate('toastExtracting', { name: entry.name }), 0);
+      try {
+        await api.extractArchive(tab.endpointId, entry.path, intoSubdir);
+        showToast(translate('toastExtracted', { name: entry.name }));
+        const allSides: Array<['left' | 'right', PaneTab[]]> = [
+          ['left', tabsRef.current.leftTabs],
+          ['right', tabsRef.current.rightTabs],
+        ];
+        for (const [s, list] of allSides) {
+          for (const other of list) {
+            if (other.endpointId === tab.endpointId && other.path === tab.path) {
+              void loadDirectory(s, other.id, other.endpointId, other.path, false);
+            }
+          }
+        }
+      } catch (err) {
+        showToast(translate('toastExtractFailed', { err: String(err) }));
+      }
+    },
+    [loadDirectory, showToast],
+  );
+
+  const handleCompressConfirm = useCallback(
+    async (tab: PaneTab, entries: Entry[], archiveName: string, format: ArchiveFormat) => {
+      const translate = uiRef.current.t;
+      showToast(translate('toastCompressing', { name: archiveName }), 0);
+      try {
+        await api.compressEntries(
+          tab.endpointId,
+          tab.path,
+          entries.map((e) => e.name),
+          archiveName,
+          format,
+        );
+        showToast(translate('toastCompressed', { name: archiveName }));
+        const allSides: Array<['left' | 'right', PaneTab[]]> = [
+          ['left', tabsRef.current.leftTabs],
+          ['right', tabsRef.current.rightTabs],
+        ];
+        for (const [s, list] of allSides) {
+          for (const other of list) {
+            if (other.endpointId === tab.endpointId && other.path === tab.path) {
+              void loadDirectory(s, other.id, other.endpointId, other.path, false);
+            }
+          }
+        }
+      } catch (err) {
+        showToast(translate('toastCompressFailed', { err: String(err) }));
+      }
+    },
+    [loadDirectory, showToast],
+  );
+
   const handleSortChange = useCallback(
     (side: 'left' | 'right', tabId: string, sortBy: SortKey) => {
       updateTab(side, tabId, (cur) => ({
@@ -894,6 +953,8 @@ export const App: React.FC = () => {
         onCopyEntries: copyEntries,
         onPasteEntries: pasteEntries,
         onRemove: (tab, entries) => setDeleteModal({ side, tab, entries }),
+        onCompress: (tab, entries) => setCompressModal({ side, tab, entries }),
+        onExtract: (tab, entry, intoSubdir) => void handleExtractArchive(tab, entry, intoSubdir),
         onDownloadSnapshot: (tab, entries) => void handleDownloadSnapshot(tab, entries, getActiveTab(opposite)),
         onTransferToOpposite: (tab, entries, kind) => {
           const dst = getActiveTab(opposite);
@@ -923,6 +984,7 @@ export const App: React.FC = () => {
       handleCopyPath,
       handleDownloadSnapshot,
       handleEditFile,
+      handleExtractArchive,
       handleHistoryMove,
       handleNewLocalTab,
       handleOpenWith,
@@ -996,6 +1058,7 @@ export const App: React.FC = () => {
         !!newFileModal ||
         !!renameModal ||
         !!deleteModal ||
+        !!compressModal ||
         !!openWithModal;
 
       if ((inInput && !selectionTransfer) || inFloatingWindow || anyModalOpen) {
@@ -1136,6 +1199,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeSide,
+    compressModal,
     copyEntries,
     fileClipboard,
     deleteModal,
@@ -1522,6 +1586,23 @@ export const App: React.FC = () => {
                 }
               }
             }
+          }}
+        />
+      )}
+
+      {compressModal && (
+        <CompressDialog
+          entries={compressModal.entries}
+          currentDirName={compressModal.tab.path.replace(/\/+$/, '').split('/').pop() || ''}
+          onCancel={() => setCompressModal(null)}
+          onConfirm={(archiveName, format) => {
+            const { tab, entries } = compressModal;
+            if (!isSingleName(archiveName)) {
+              showToast(t('toastInvalidName'));
+              return;
+            }
+            setCompressModal(null);
+            void handleCompressConfirm(tab, entries, archiveName, format);
           }}
         />
       )}

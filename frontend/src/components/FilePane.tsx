@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AppWindow,
+  Archive,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -22,6 +23,7 @@ import {
   HardDrive,
   ListChecks,
   MoreHorizontal,
+  PackageOpen,
   Pencil,
   Plus,
   RefreshCw,
@@ -42,6 +44,7 @@ import type {
   TaskKind,
 } from '../types/models';
 import { buildBreadcrumbs, collapseBreadcrumbs } from '../utils/breadcrumbs';
+import { parseArchiveName } from '../utils/archive';
 import { DEFAULT_COLUMN_CONFIG, OPTIONAL_COLUMN_ORDER, resizeColumnPair } from '../utils/columns';
 import { formatBytes, formatMode, formatTime, getVisibleSortedEntries, parentDir, routeBadge } from '../utils/format';
 import { useVirtualScroll } from '../utils/useVirtualScroll';
@@ -105,6 +108,8 @@ export interface PaneHandlers {
   onCopyEntries: (tab: PaneTab, entries: Entry[]) => void;
   onPasteEntries: (tab: PaneTab, targetDir: string) => void;
   onRemove: (tab: PaneTab, entries: Entry[]) => void;
+  onCompress: (tab: PaneTab, entries: Entry[]) => void;
+  onExtract: (tab: PaneTab, entry: Entry, intoSubdir: boolean) => void;
   onDownloadSnapshot: (tab: PaneTab, entries: Entry[]) => void;
   onTransferToOpposite: (tab: PaneTab, entries: Entry[], kind: TaskKind) => void;
   onDropCopy: (payload: DragPayload, dstTab: PaneTab, targetDir: string) => void;
@@ -1326,12 +1331,17 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
       )}
 
       {/* Floating Context Menu */}
-      {ctxMenu && (
+      {ctxMenu && (() => {
+        const archiveTarget =
+          ctxMenu.entry && !ctxMenu.entry.isDir && selectedEntries.length <= 1 ? ctxMenu.entry : null;
+        const parsedArchive = archiveTarget ? parseArchiveName(archiveTarget.name) : null;
+        const compressTargets = selectedEntries.length > 0 ? selectedEntries : ctxMenu.entry ? [ctxMenu.entry] : [];
+        return (
         <div
           ref={ctxMenuRef}
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-56 max-h-[calc(100vh-16px)] overflow-y-auto py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
+          className="fixed z-50 w-60 max-h-[calc(100vh-16px)] overflow-y-auto py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
         >
           {ctxMenu.entry?.isDir && (
             <button
@@ -1449,6 +1459,52 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
             </>
           )}
 
+          {(parsedArchive || compressTargets.length > 0) && (
+            <>
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              {parsedArchive && archiveTarget && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handlers.onExtract(tab, archiveTarget, false);
+                      setCtxMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  >
+                    <PackageOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>{t('ctxExtractHere')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handlers.onExtract(tab, archiveTarget, true);
+                      setCtxMenu(null);
+                    }}
+                    title={t('ctxExtractToFolder', { name: parsedArchive.stem })}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  >
+                    <PackageOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span className="truncate">{t('ctxExtractToFolder', { name: parsedArchive.stem })}</span>
+                  </button>
+                </>
+              )}
+              {compressTargets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handlers.onCompress(tab, compressTargets);
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                >
+                  <Archive className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>{t('ctxCompress')}</span>
+                </button>
+              )}
+            </>
+          )}
+
           {ctxMenu.entry && (
             <>
               <div className="my-1 border-t border-[var(--border-subtle)]" />
@@ -1537,7 +1593,8 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
             <span>{t('ctxRefresh')}</span>
           </button>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

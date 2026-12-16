@@ -340,4 +340,20 @@ export const fr: Record<I18nKey, string> = {
   toastVaultUnlocked: 'Coffre chiffré local déverrouillé',
   toastSyncBrowseMiss: 'Nav. synchro : le volet opposé n’a pas {dir}',
   toastInitError: 'Erreur d’initialisation : {err}',
+
+  // Archive compress & extract
+  ctxCompress: 'Compresser en archive…',
+  ctxExtractHere: 'Extraire ici',
+  ctxExtractToFolder: 'Extraire dans « {name}/ »',
+  dlgCompressTitle: 'Compresser en archive',
+  dlgCompressNameLabel: 'Nom de l’archive',
+  dlgCompressFormatLabel: 'Format',
+  dlgCompressItemsSummary: '{count} élément(s) sélectionné(s)',
+  dlgCompressConfirm: 'Compresser',
+  toastCompressing: 'Compression de {name}...',
+  toastCompressed: 'Archive {name} créée',
+  toastCompressFailed: 'Échec de la compression : {err}',
+  toastExtracting: 'Extraction de {name}...',
+  toastExtracted: '{name} extrait',
+  toastExtractFailed: 'Échec de l’extraction : {err}',
 };

@@ -340,4 +340,20 @@ export const es: Record<I18nKey, string> = {
   toastVaultUnlocked: 'Bóveda cifrada local desbloqueada',
   toastSyncBrowseMiss: 'Nav. sinc.: el panel opuesto no tiene {dir}',
   toastInitError: 'Error de inicialización: {err}',
+
+  // Archive compress & extract
+  ctxCompress: 'Comprimir en archivo…',
+  ctxExtractHere: 'Extraer aquí',
+  ctxExtractToFolder: 'Extraer en «{name}/»',
+  dlgCompressTitle: 'Comprimir en archivo',
+  dlgCompressNameLabel: 'Nombre del archivo',
+  dlgCompressFormatLabel: 'Formato',
+  dlgCompressItemsSummary: '{count} elemento(s) seleccionado(s)',
+  dlgCompressConfirm: 'Comprimir',
+  toastCompressing: 'Comprimiendo {name}...',
+  toastCompressed: 'Archivo {name} creado',
+  toastCompressFailed: 'Error al comprimir: {err}',
+  toastExtracting: 'Extrayendo {name}...',
+  toastExtracted: '{name} extraído',
+  toastExtractFailed: 'Error al extraer: {err}',
 };
