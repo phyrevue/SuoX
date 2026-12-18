@@ -51,6 +51,8 @@ export const zhTW: Record<I18nKey, string> = {
   settingsSnapshotDownloadDesc: '從遠端複製到本機時，下載開啟檔案當下已有的內容，並驗證 SHA-256。',
   settingsServerToServer: '跨伺服器直傳',
   settingsServerToServerMin: '檔案大小大於（MiB）',
+  settingsServerToServerMaxConcurrent: '每站最大同時直傳數',
+  settingsServerToServerMaxConcurrentDesc: '超出的跨服直傳任務會自動排隊等待，避免同時連線過多觸發遠端 SSH MaxSessions / MaxStartups 限制而降級為本機中轉。',
   settingsServerToServerDesc: '0 表示不限大小。未達門檻或關閉時，檔案經由本機中轉。直傳仍需站台授權。',
   settingsFontSize: '清單字體大小',
   settingsFontReset: '重設',
@@ -62,6 +64,8 @@ export const zhTW: Record<I18nKey, string> = {
   settingsNoExtReset: '恢復每次詢問',
   settingsVim: 'Vim 鍵盤導覽',
   settingsVimDesc: '使用 j / k / h / l / G 快速瀏覽目錄',
+  settingsReduceMotion: '減少動畫',
+  settingsReduceMotionDesc: '關閉介面轉場與動畫效果。系統開啟「減少動態效果」時會自動生效。',
 
   localTabTitle: '本機',
   connectBtn: '連線',

@@ -51,6 +51,8 @@ export const vi: Record<I18nKey, string> = {
   settingsSnapshotDownloadDesc: 'Khi sao chép tệp từ xa về máy, chụp nguyên dữ liệu tại thời điểm mở và xác minh bằng SHA-256.',
   settingsServerToServer: 'Truyền trực tiếp giữa hai máy chủ',
   settingsServerToServerMin: 'Kích thước tệp lớn hơn (MiB)',
+  settingsServerToServerMaxConcurrent: 'Số lượt truyền trực tiếp đồng thời tối đa mỗi máy chủ',
+  settingsServerToServerMaxConcurrentDesc: 'Các tác vụ truyền trực tiếp vượt ngưỡng sẽ tự động xếp hàng chờ để tránh vượt giới hạn SSH MaxSessions / MaxStartups và rơi về chuyển tiếp cục bộ.',
   settingsServerToServerDesc: '0 cho phép mọi kích thước tệp. Tệp nhỏ hơn hoặc bằng ngưỡng sẽ chuyển qua máy cục bộ. Truyền trực tiếp vẫn cần cấp quyền trên máy chủ.',
   settingsFontSize: 'Cỡ chữ danh sách',
   settingsFontReset: 'Đặt lại',
@@ -62,6 +64,8 @@ export const vi: Record<I18nKey, string> = {
   settingsNoExtReset: 'Hỏi mỗi lần',
   settingsVim: 'Điều hướng Vim',
   settingsVimDesc: 'Di chuyển trong danh sách bằng j / k / h / l / G',
+  settingsReduceMotion: 'Giảm chuyển động',
+  settingsReduceMotionDesc: 'Tắt hiệu ứng chuyển cảnh và hoạt ảnh của giao diện. Tự động áp dụng khi hệ thống yêu cầu giảm chuyển động.',
 
   localTabTitle: 'Cục bộ',
   connectBtn: 'Kết nối',

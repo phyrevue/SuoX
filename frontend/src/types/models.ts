@@ -154,6 +154,7 @@ export interface EnqueueRequest {
 export interface ServerToServerPolicy {
   disabled: boolean;
   minBytes: number;
+  maxConcurrent?: number;
 }
 
 export type SortKey = 'name' | 'size' | 'mtime';

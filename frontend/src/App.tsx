@@ -58,6 +58,7 @@ import type { ArchiveFormat } from './utils/archive';
 import { formatBytes, getVisibleSortedEntries, hasFileExtension, isSingleName, joinPath, parentDir } from './utils/format';
 import { loadColumnConfig, saveColumnConfig } from './utils/columns';
 import { createLatestRequests } from './utils/latestRequest';
+import { Presence } from './utils/motion';
 import { useI18n } from './i18n';
 
 let tabCounter = 1;
@@ -107,9 +108,15 @@ export const App: React.FC = () => {
   const [fileClipboard, setFileClipboard] = useState<{ endpointId: string; paths: string[] } | null>(null);
   const [serverToServer, setServerToServer] = useState<ServerToServerPolicy>(() => {
     const minBytes = Number(getStoredPref('s2s-min-bytes'));
+    const maxConcurrentRaw = Number(getStoredPref('s2s-max-concurrent'));
+    const maxConcurrent =
+      Number.isInteger(maxConcurrentRaw) && maxConcurrentRaw >= 1 && maxConcurrentRaw <= 8
+        ? maxConcurrentRaw
+        : 4;
     return {
       disabled: getStoredPref('s2s-enabled') === '0',
       minBytes: Number.isSafeInteger(minBytes) && minBytes >= 0 ? minBytes : 0,
+      maxConcurrent,
     };
   });
 
@@ -120,6 +127,7 @@ export const App: React.FC = () => {
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const [syncBrowsing, setSyncBrowsing] = useState(false);
   const [vimMode, setVimMode] = useState(() => getStoredPref('vim-mode') === '1');
+  const [reduceMotion, setReduceMotion] = useState(() => getStoredPref('reduce-motion') === '1');
   const [fontSize, setFontSize] = useState<number>(() => {
     const raw = Number(getStoredPref('font-size'));
     if (Number.isFinite(raw) && raw >= MIN_FONT_SIZE && raw <= MAX_FONT_SIZE) return Math.round(raw);
@@ -191,6 +199,13 @@ export const App: React.FC = () => {
     document.documentElement.classList.toggle('dark', theme !== 'light');
   }, [theme]);
 
+  // Forced reduced motion; otherwise the CSS follows prefers-reduced-motion.
+  useEffect(() => {
+    setStoredPref('reduce-motion', reduceMotion ? '1' : '0');
+    if (reduceMotion) document.documentElement.dataset.motion = 'reduce';
+    else delete document.documentElement.dataset.motion;
+  }, [reduceMotion]);
+
   useEffect(() => {
     setStoredPref('conflict-policy', conflictPolicy);
   }, [conflictPolicy]);
@@ -200,8 +215,11 @@ export const App: React.FC = () => {
   }, [preferSnapshotDownload]);
 
   useEffect(() => {
+    const maxConcurrent = serverToServer.maxConcurrent ?? 4;
     setStoredPref('s2s-enabled', serverToServer.disabled ? '0' : '1');
     setStoredPref('s2s-min-bytes', String(serverToServer.minBytes));
+    setStoredPref('s2s-max-concurrent', String(maxConcurrent));
+    void api.setS2SMaxConcurrent(maxConcurrent);
   }, [serverToServer]);
 
   useEffect(() => {
@@ -1370,6 +1388,8 @@ export const App: React.FC = () => {
         anchorRef={settingsBtnRef}
         theme={theme}
         onChangeTheme={setTheme}
+        reduceMotion={reduceMotion}
+        onChangeReduceMotion={setReduceMotion}
         locale={locale}
         onChangeLocale={setLocale}
         conflictPolicy={conflictPolicy}
@@ -1442,282 +1462,308 @@ export const App: React.FC = () => {
       <TooltipLayer />
 
       {/* Toast Notification */}
-      {toast && (
-        <div className="fixed bottom-12 right-4 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-blue-500/50 text-xs shadow-xl z-50">
-          {toast}
-        </div>
-      )}
+      <Presence variant="toast">
+        {toast && (
+          <div className="fixed bottom-12 right-4 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-blue-500/50 text-xs shadow-xl z-50">
+            {toast}
+          </div>
+        )}
+      </Presence>
 
       {/* Action & Feature Modals */}
-      {mkdirModal && (
-        <InputDialog
-          title={t('dlgMkdirTitle')}
-          placeholder={t('dlgMkdirPlaceholder')}
-          onCancel={() => setMkdirModal(null)}
-          onConfirm={async (name) => {
-            const { side, tab } = mkdirModal;
-            if (!isSingleName(name)) {
-              showToast(t('toastInvalidName'));
-              return;
-            }
-            setMkdirModal(null);
-            try {
-              await api.makeDir(tab.endpointId, tab.path, name);
-              refreshAfterFileOperation(side, tab);
-            } catch (err) {
-              showToast(t('toastMkdirFailed', { err: String(err) }));
-            }
-          }}
-        />
-      )}
+      <Presence>
+        {mkdirModal && (
+          <InputDialog
+            title={t('dlgMkdirTitle')}
+            placeholder={t('dlgMkdirPlaceholder')}
+            onCancel={() => setMkdirModal(null)}
+            onConfirm={async (name) => {
+              const { side, tab } = mkdirModal;
+              if (!isSingleName(name)) {
+                showToast(t('toastInvalidName'));
+                return;
+              }
+              setMkdirModal(null);
+              try {
+                await api.makeDir(tab.endpointId, tab.path, name);
+                refreshAfterFileOperation(side, tab);
+              } catch (err) {
+                showToast(t('toastMkdirFailed', { err: String(err) }));
+              }
+            }}
+          />
+        )}
+      </Presence>
 
-      {newFileModal && (
-        <InputDialog
-          title={t('dlgNewFileTitle')}
-          placeholder={t('dlgNewFilePlaceholder')}
-          onCancel={() => setNewFileModal(null)}
-          onConfirm={async (name) => {
-            const { side, tab } = newFileModal;
-            if (!isSingleName(name)) {
-              showToast(t('toastInvalidName'));
-              return;
-            }
-            setNewFileModal(null);
-            try {
-              await api.createFile(tab.endpointId, tab.path, name);
-              refreshAfterFileOperation(side, tab);
-            } catch (err) {
-              showToast(t('toastCreateFileFailed', { err: String(err) }));
-            }
-          }}
-        />
-      )}
+      <Presence>
+        {newFileModal && (
+          <InputDialog
+            title={t('dlgNewFileTitle')}
+            placeholder={t('dlgNewFilePlaceholder')}
+            onCancel={() => setNewFileModal(null)}
+            onConfirm={async (name) => {
+              const { side, tab } = newFileModal;
+              if (!isSingleName(name)) {
+                showToast(t('toastInvalidName'));
+                return;
+              }
+              setNewFileModal(null);
+              try {
+                await api.createFile(tab.endpointId, tab.path, name);
+                refreshAfterFileOperation(side, tab);
+              } catch (err) {
+                showToast(t('toastCreateFileFailed', { err: String(err) }));
+              }
+            }}
+          />
+        )}
+      </Presence>
 
-      {renameModal && (
-        <InputDialog
-          title={t('dlgRenameTitle')}
-          placeholder={t('dlgRenamePlaceholder')}
-          initialValue={renameModal.entry.name}
-          selectStem={!renameModal.entry.isDir}
-          onCancel={() => setRenameModal(null)}
-          onConfirm={async (nextName) => {
-            const { side, tab, entry } = renameModal;
-            if (nextName === entry.name) return;
-            if (!isSingleName(nextName)) {
-              showToast(t('toastInvalidName'));
-              return;
-            }
-            setRenameModal(null);
-            try {
-              await api.renamePath(tab.endpointId, entry.path, nextName);
-              refreshAfterFileOperation(side, tab);
-            } catch (err) {
-              showToast(t('toastRenameFailed', { err: String(err) }));
-            }
-          }}
-        />
-      )}
+      <Presence>
+        {renameModal && (
+          <InputDialog
+            title={t('dlgRenameTitle')}
+            placeholder={t('dlgRenamePlaceholder')}
+            initialValue={renameModal.entry.name}
+            selectStem={!renameModal.entry.isDir}
+            onCancel={() => setRenameModal(null)}
+            onConfirm={async (nextName) => {
+              const { side, tab, entry } = renameModal;
+              if (nextName === entry.name) return;
+              if (!isSingleName(nextName)) {
+                showToast(t('toastInvalidName'));
+                return;
+              }
+              setRenameModal(null);
+              try {
+                await api.renamePath(tab.endpointId, entry.path, nextName);
+                refreshAfterFileOperation(side, tab);
+              } catch (err) {
+                showToast(t('toastRenameFailed', { err: String(err) }));
+              }
+            }}
+          />
+        )}
+      </Presence>
 
-      {deleteModal && (
-        <ConfirmDeleteDialog
-          names={deleteModal.entries.map((e) => e.name)}
-          onCancel={() => setDeleteModal(null)}
-          onConfirm={async () => {
-            const { side, tab, entries } = deleteModal;
-            setDeleteModal(null);
-
-            const makeKey = (p: string) => `${tab.endpointId}\0${p}`;
-            const pending = entries.filter((ent) => !deletingPathsRef.current.has(makeKey(ent.path)));
-            const deletingMsg =
-              entries.length === 1
-                ? t('toastDeleting', { name: entries[0].name })
-                : t('toastDeletingMulti', { count: entries.length });
-
-            if (pending.length === 0) {
-              showToast(deletingMsg);
-              return;
-            }
-            for (const ent of pending) {
-              deletingPathsRef.current.add(makeKey(ent.path));
-            }
-            // Keep an in-progress indicator visible while deletion runs (useful for huge remote directories).
-            showToast(deletingMsg, 0);
-
-            let hadError = false;
-            try {
-              const queue = [...pending];
-              const workers = Math.min(6, queue.length);
-              await Promise.all(
-                Array.from({ length: workers }, async () => {
-                  while (queue.length > 0) {
-                    const ent = queue.shift();
-                    if (!ent) return;
-                    try {
-                      await api.removePath(tab.endpointId, ent.path, ent.isDir);
-                    } catch (err) {
-                      hadError = true;
-                      showToast(t('toastDeleteFailed', { name: ent.name, err: String(err) }));
-                    }
-                  }
-                }),
-              );
-            } finally {
+      <Presence>
+        {deleteModal && (
+          <ConfirmDeleteDialog
+            names={deleteModal.entries.map((e) => e.name)}
+            onCancel={() => setDeleteModal(null)}
+            onConfirm={async () => {
+              const { side, tab, entries } = deleteModal;
+              setDeleteModal(null);
+  
+              const makeKey = (p: string) => `${tab.endpointId}\0${p}`;
+              const pending = entries.filter((ent) => !deletingPathsRef.current.has(makeKey(ent.path)));
+              const deletingMsg =
+                entries.length === 1
+                  ? t('toastDeleting', { name: entries[0].name })
+                  : t('toastDeletingMulti', { count: entries.length });
+  
+              if (pending.length === 0) {
+                showToast(deletingMsg);
+                return;
+              }
               for (const ent of pending) {
-                deletingPathsRef.current.delete(makeKey(ent.path));
+                deletingPathsRef.current.add(makeKey(ent.path));
               }
-              if (!hadError) {
-                setToast((cur) => (cur === deletingMsg ? '' : cur));
-              }
-              refreshAfterFileOperation(side, tab);
-              // Also refresh any other open tab showing the same remote/local directory.
-              const allSides: Array<['left' | 'right', PaneTab[]]> = [
-                ['left', tabsRef.current.leftTabs],
-                ['right', tabsRef.current.rightTabs],
-              ];
-              for (const [s, list] of allSides) {
-                for (const other of list) {
-                  if (
-                    other.id !== tab.id &&
-                    other.endpointId === tab.endpointId &&
-                    other.path === tab.path
-                  ) {
-                    void loadDirectory(s, other.id, other.endpointId, other.path, false);
+              // Keep an in-progress indicator visible while deletion runs (useful for huge remote directories).
+              showToast(deletingMsg, 0);
+  
+              let hadError = false;
+              try {
+                const queue = [...pending];
+                const workers = Math.min(6, queue.length);
+                await Promise.all(
+                  Array.from({ length: workers }, async () => {
+                    while (queue.length > 0) {
+                      const ent = queue.shift();
+                      if (!ent) return;
+                      try {
+                        await api.removePath(tab.endpointId, ent.path, ent.isDir);
+                      } catch (err) {
+                        hadError = true;
+                        showToast(t('toastDeleteFailed', { name: ent.name, err: String(err) }));
+                      }
+                    }
+                  }),
+                );
+              } finally {
+                for (const ent of pending) {
+                  deletingPathsRef.current.delete(makeKey(ent.path));
+                }
+                if (!hadError) {
+                  setToast((cur) => (cur === deletingMsg ? '' : cur));
+                }
+                refreshAfterFileOperation(side, tab);
+                // Also refresh any other open tab showing the same remote/local directory.
+                const allSides: Array<['left' | 'right', PaneTab[]]> = [
+                  ['left', tabsRef.current.leftTabs],
+                  ['right', tabsRef.current.rightTabs],
+                ];
+                for (const [s, list] of allSides) {
+                  for (const other of list) {
+                    if (
+                      other.id !== tab.id &&
+                      other.endpointId === tab.endpointId &&
+                      other.path === tab.path
+                    ) {
+                      void loadDirectory(s, other.id, other.endpointId, other.path, false);
+                    }
                   }
                 }
               }
-            }
-          }}
-        />
-      )}
+            }}
+          />
+        )}
+      </Presence>
 
-      {compressModal && (
-        <CompressDialog
-          entries={compressModal.entries}
-          currentDirName={compressModal.tab.path.replace(/\/+$/, '').split('/').pop() || ''}
-          onCancel={() => setCompressModal(null)}
-          onConfirm={(archiveName, format) => {
-            const { tab, entries } = compressModal;
-            if (!isSingleName(archiveName)) {
-              showToast(t('toastInvalidName'));
-              return;
-            }
-            setCompressModal(null);
-            void handleCompressConfirm(tab, entries, archiveName, format);
-          }}
-        />
-      )}
-
-      {liveViewModal && (
-        <LiveViewModal
-          tab={liveViewModal.tab}
-          entry={liveViewModal.entry}
-          onClose={closeLiveView}
-          onOpenInEditor={handleEditFile}
-        />
-      )}
-
-      {showSiteManager && (
-        <SiteManagerModal
-          sites={sites}
-          onClose={() => setShowSiteManager(false)}
-          onSaveSite={async (site, secret) => {
-            const saved = await api.saveSite(site, secret);
-            setSites(await api.listSites());
-            return saved;
-          }}
-          onDeleteSite={async (id) => {
-            await api.deleteSite(id);
-            setSites(await api.listSites());
-          }}
-          onImportSSHConfig={async () => {
-            const imported = await api.importSSHConfig();
-            setSites(await api.listSites());
-            return imported.length;
-          }}
-          onConnectSite={(s) => void connectSiteInSide(s, activeSide)}
-        />
-      )}
-
-      {showSyncDiff && getActiveTab('left') && getActiveTab('right') && (
-        <SyncDiffModal
-          leftTab={getActiveTab('left')!}
-          rightTab={getActiveTab('right')!}
-          preferSnapshotDownload={preferSnapshotDownload}
-          serverToServer={serverToServer}
-          onClose={() => setShowSyncDiff(false)}
-          onSyncStarted={(count) => {
-            showToast(t('toastSyncEnqueued', { count }));
-            void transferStore.refresh();
-          }}
-        />
-      )}
-
-      {showPalette && (
-        <CommandPalette
-          sites={sites}
-          activeSide={activeSide}
-          onClose={() => setShowPalette(false)}
-          onOpenLocal={() => handleNewLocalTab(activeSide)}
-          onConnectSite={(s) => void connectSiteInSide(s, activeSide)}
-          onOpenSiteManager={() => setShowSiteManager(true)}
-        />
-      )}
-
-      {hostKeyPrompt && (
-        <HostKeyDialog
-          prompt={hostKeyPrompt.error}
-          onCancel={() => setHostKeyPrompt(null)}
-          onTrust={async () => {
-            const target = hostKeyPrompt;
-            setHostKeyPrompt(null);
-            try {
-              await api.trustHostKey(target.error.knownHostLine);
-            } catch (err) {
-              showToast(t('toastTrustFailed', { err: String(err) }));
-              return;
-            }
-            if (target.reconnectTab) {
-              void reconnectTabInSide(target.side, target.reconnectTab);
-            } else {
-              void connectSiteInSide(target.site, target.side);
-            }
-          }}
-        />
-      )}
-
-      {openWithModal && (
-        <OpenWithDialog
-          fileName={openWithModal.entry.name}
-          isNoExtension={openWithModal.isNoExtension}
-          defaultCommand={openWithModal.isNoExtension ? noExtEditorCmd || editorCmd : editorCmd}
-          candidates={detectedEditors}
-          onCancel={() => setOpenWithModal(null)}
-          onConfirm={(cmd, remember) => {
-            const target = openWithModal;
-            setOpenWithModal(null);
-            if (remember) {
-              if (target.isNoExtension) {
-                setNoExtEditorCmd(cmd);
-              } else {
-                setEditorCmd(cmd === 'xdg-open' ? '' : cmd);
+      <Presence>
+        {compressModal && (
+          <CompressDialog
+            entries={compressModal.entries}
+            currentDirName={compressModal.tab.path.replace(/\/+$/, '').split('/').pop() || ''}
+            onCancel={() => setCompressModal(null)}
+            onConfirm={(archiveName, format) => {
+              const { tab, entries } = compressModal;
+              if (!isSingleName(archiveName)) {
+                showToast(t('toastInvalidName'));
+                return;
               }
-            }
-            void launchFileEditor(target.tab, target.entry, cmd);
-          }}
-        />
-      )}
+              setCompressModal(null);
+              void handleCompressConfirm(tab, entries, archiveName, format);
+            }}
+          />
+        )}
+      </Presence>
 
-      {vaultPrompt && (
-        <VaultUnlockModal
-          hasVaultFile={vaultPrompt.hasFile}
-          onSkip={() => setVaultPrompt(null)}
-          onUnlock={async (pwd) => {
-            await api.unlockVault(pwd);
-            setVaultPrompt(null);
-            showToast(t('toastVaultUnlocked'));
-          }}
-        />
-      )}
+      <Presence variant="window">
+        {liveViewModal && (
+          <LiveViewModal
+            tab={liveViewModal.tab}
+            entry={liveViewModal.entry}
+            onClose={closeLiveView}
+            onOpenInEditor={handleEditFile}
+          />
+        )}
+      </Presence>
+
+      <Presence>
+        {showSiteManager && (
+          <SiteManagerModal
+            sites={sites}
+            onClose={() => setShowSiteManager(false)}
+            onSaveSite={async (site, secret) => {
+              const saved = await api.saveSite(site, secret);
+              setSites(await api.listSites());
+              return saved;
+            }}
+            onDeleteSite={async (id) => {
+              await api.deleteSite(id);
+              setSites(await api.listSites());
+            }}
+            onImportSSHConfig={async () => {
+              const imported = await api.importSSHConfig();
+              setSites(await api.listSites());
+              return imported.length;
+            }}
+            onConnectSite={(s) => void connectSiteInSide(s, activeSide)}
+          />
+        )}
+      </Presence>
+
+      <Presence>
+        {showSyncDiff && getActiveTab('left') && getActiveTab('right') && (
+          <SyncDiffModal
+            leftTab={getActiveTab('left')!}
+            rightTab={getActiveTab('right')!}
+            preferSnapshotDownload={preferSnapshotDownload}
+            serverToServer={serverToServer}
+            onClose={() => setShowSyncDiff(false)}
+            onSyncStarted={(count) => {
+              showToast(t('toastSyncEnqueued', { count }));
+              void transferStore.refresh();
+            }}
+          />
+        )}
+      </Presence>
+
+      <Presence>
+        {showPalette && (
+          <CommandPalette
+            sites={sites}
+            activeSide={activeSide}
+            onClose={() => setShowPalette(false)}
+            onOpenLocal={() => handleNewLocalTab(activeSide)}
+            onConnectSite={(s) => void connectSiteInSide(s, activeSide)}
+            onOpenSiteManager={() => setShowSiteManager(true)}
+          />
+        )}
+      </Presence>
+
+      <Presence>
+        {hostKeyPrompt && (
+          <HostKeyDialog
+            prompt={hostKeyPrompt.error}
+            onCancel={() => setHostKeyPrompt(null)}
+            onTrust={async () => {
+              const target = hostKeyPrompt;
+              setHostKeyPrompt(null);
+              try {
+                await api.trustHostKey(target.error.knownHostLine);
+              } catch (err) {
+                showToast(t('toastTrustFailed', { err: String(err) }));
+                return;
+              }
+              if (target.reconnectTab) {
+                void reconnectTabInSide(target.side, target.reconnectTab);
+              } else {
+                void connectSiteInSide(target.site, target.side);
+              }
+            }}
+          />
+        )}
+      </Presence>
+
+      <Presence>
+        {openWithModal && (
+          <OpenWithDialog
+            fileName={openWithModal.entry.name}
+            isNoExtension={openWithModal.isNoExtension}
+            defaultCommand={openWithModal.isNoExtension ? noExtEditorCmd || editorCmd : editorCmd}
+            candidates={detectedEditors}
+            onCancel={() => setOpenWithModal(null)}
+            onConfirm={(cmd, remember) => {
+              const target = openWithModal;
+              setOpenWithModal(null);
+              if (remember) {
+                if (target.isNoExtension) {
+                  setNoExtEditorCmd(cmd);
+                } else {
+                  setEditorCmd(cmd === 'xdg-open' ? '' : cmd);
+                }
+              }
+              void launchFileEditor(target.tab, target.entry, cmd);
+            }}
+          />
+        )}
+      </Presence>
+
+      <Presence>
+        {vaultPrompt && (
+          <VaultUnlockModal
+            hasVaultFile={vaultPrompt.hasFile}
+            onSkip={() => setVaultPrompt(null)}
+            onUnlock={async (pwd) => {
+              await api.unlockVault(pwd);
+              setVaultPrompt(null);
+              showToast(t('toastVaultUnlocked'));
+            }}
+          />
+        )}
+      </Presence>
     </div>
   );
 };

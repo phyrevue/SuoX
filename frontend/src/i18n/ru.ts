@@ -51,6 +51,8 @@ export const ru: Record<I18nKey, string> = {
   settingsSnapshotDownloadDesc: 'При копировании удалённых файлов локально фиксирует байты на момент открытия и проверяет их по SHA-256.',
   settingsServerToServer: 'Прямая передача сервер-сервер',
   settingsServerToServerMin: 'Размер файла больше (MiB)',
+  settingsServerToServerMaxConcurrent: 'Макс. одновременных прямых передач на сервер',
+  settingsServerToServerMaxConcurrentDesc: 'Дополнительные прямые передачи автоматически встают в очередь, чтобы не превысить лимиты SSH MaxSessions / MaxStartups и не откатиться к локальному ретранслятору.',
   settingsServerToServerDesc: '0 разрешает файлы любого размера. Файлы до порога включительно передаются через локальный релей. Для прямой передачи требуется разрешение сайта.',
   settingsFontSize: 'Размер шрифта списка',
   settingsFontReset: 'Сброс',
@@ -62,6 +64,8 @@ export const ru: Record<I18nKey, string> = {
   settingsNoExtReset: 'Спрашивать каждый раз',
   settingsVim: 'Навигация Vim',
   settingsVimDesc: 'Перемещение по спискам клавишами j / k / h / l / G',
+  settingsReduceMotion: 'Уменьшить анимацию',
+  settingsReduceMotionDesc: 'Отключает переходы и анимации интерфейса. Применяется автоматически, если в системе включено уменьшение движения.',
 
   localTabTitle: 'Локально',
   connectBtn: 'Подключить',

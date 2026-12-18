@@ -11,7 +11,9 @@ import { hasFileExtension } from '../src/utils/format.ts';
 import {
   LOCALE_OPTIONS,
   detectLocale,
-  dictionaries,
+  getLoadedDictionary,
+  loadAllDictionaries,
+  loadDictionary,
   isLocale,
   localeToHtmlLang,
 } from '../src/i18n/dictionaries.ts';
@@ -124,12 +126,13 @@ test('hasFileExtension detects extensionless files and dotfiles accurately', () 
   assert.equal(hasFileExtension('trailing.'), false);
 });
 
-test('i18n dictionaries cover all locales with matching keys and placeholders', () => {
+test('i18n dictionaries cover all locales with matching keys and placeholders', async () => {
   const expectedLocales = ['zh', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'ru', 'it', 'vi'];
   assert.deepEqual(
     LOCALE_OPTIONS.map((opt) => opt.code),
     expectedLocales,
   );
+  const dictionaries = await loadAllDictionaries();
   assert.equal(dictionaries.zh.appName, '双梭');
   assert.equal(dictionaries['zh-TW'].appName, '雙梭');
   const baseKeys = Object.keys(dictionaries.zh);
@@ -150,6 +153,16 @@ test('i18n dictionaries cover all locales with matching keys and placeholders', 
       );
     }
   }
+});
+
+test('locale dictionaries load once and are cached', async () => {
+  assert.ok(getLoadedDictionary('en'), 'English fallback is always loaded');
+  const first = loadDictionary('ja');
+  const second = loadDictionary('ja');
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a, b);
+  assert.equal(getLoadedDictionary('ja'), a);
+  assert.equal(a.appName.length > 0, true);
 });
 
 test('detectLocale maps browser languages to supported SuoX locales', () => {

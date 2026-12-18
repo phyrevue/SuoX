@@ -51,6 +51,8 @@ export const ja: Record<I18nKey, string> = {
   settingsSnapshotDownloadDesc: 'リモートからローカルへコピーする際、オープン時点の内容を取得して SHA-256 で検証します。',
   settingsServerToServer: 'サーバー間直接転送',
   settingsServerToServerMin: '対象ファイルサイズ上限より大（MiB）',
+  settingsServerToServerMaxConcurrent: 'サイトごとの最大同時直接転送数',
+  settingsServerToServerMaxConcurrentDesc: '上限を超える直接転送は自動的に待機キューに入り、リモート SSH の MaxSessions / MaxStartups 制限によるローカル中継へのフォールバックを防ぎます。',
   settingsServerToServerDesc: '0 の場合はサイズ無制限。しきい値以下またはオフの場合はローカル経由で中継します。直接転送にはサイト許可が必要です。',
   settingsFontSize: 'リストの文字サイズ',
   settingsFontReset: 'リセット',
@@ -62,6 +64,8 @@ export const ja: Record<I18nKey, string> = {
   settingsNoExtReset: '毎回確認に戻す',
   settingsVim: 'Vim キーボード操作',
   settingsVimDesc: 'j / k / h / l / G でファイル一覧を移動します',
+  settingsReduceMotion: 'アニメーションを減らす',
+  settingsReduceMotionDesc: '画面の切り替え効果とアニメーションをオフにします。システムで動きを減らす設定が有効な場合は自動的に適用されます。',
 
   localTabTitle: 'ローカル',
   connectBtn: '接続',

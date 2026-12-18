@@ -48,6 +48,7 @@ import { parseArchiveName } from '../utils/archive';
 import { DEFAULT_COLUMN_CONFIG, OPTIONAL_COLUMN_ORDER, resizeColumnPair } from '../utils/columns';
 import { formatBytes, formatMode, formatTime, getVisibleSortedEntries, parentDir, routeBadge } from '../utils/format';
 import { useVirtualScroll } from '../utils/useVirtualScroll';
+import { FlipGroup, Presence } from '../utils/motion';
 import { useI18n } from '../i18n';
 import { FileIcon } from './FileIcon';
 
@@ -155,6 +156,31 @@ interface RowHandlers {
   onDragLeave: (entry: Entry) => void;
   onDrop: (e: React.DragEvent, entry: Entry) => void;
 }
+
+// Placeholder rows while a directory with no cached entries loads. They fade in
+// after a short delay (see .skeleton-row) so fast listings never flash them.
+const SKELETON_NAME_WIDTHS = [62, 48, 74, 55, 40, 68, 51, 44];
+
+const SkeletonRows: React.FC<{ rowHeight: number; optionalCols: number }> = React.memo(({ rowHeight, optionalCols }) => (
+  <>
+    {SKELETON_NAME_WIDTHS.map((width, i) => (
+      <tr key={i} className="skeleton-row" style={{ height: `${rowHeight}px` }} aria-hidden="true">
+        <td className="py-0.5 pl-2.5 pr-2 max-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="skeleton-bar w-3.5 h-3.5 shrink-0" style={{ animationDelay: `${i * 70}ms` }} />
+            <span className="skeleton-bar h-2" style={{ width: `${width}%`, animationDelay: `${i * 70}ms` }} />
+          </div>
+        </td>
+        {Array.from({ length: optionalCols }, (_, c) => (
+          <td key={c} className="py-0.5 px-2.5">
+            <span className="skeleton-bar block h-2 w-3/5" style={{ animationDelay: `${i * 70}ms` }} />
+          </td>
+        ))}
+      </tr>
+    ))}
+  </>
+));
+SkeletonRows.displayName = 'SkeletonRows';
 
 const FileRow: React.FC<{
   entry: Entry;
@@ -687,87 +713,90 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           tabDropIndex !== null ? 'bg-blue-500/10' : 'bg-[var(--bg-surface)]'
         }`}
       >
-        {tabs.map((item, idx) => {
-          const isCur = item.id === tab.id;
-          const remote = item.endpointId !== 'local';
-          const isDragging = draggingTabId === item.id;
-          const showLeftMarker = tabDropIndex === idx;
-          const showRightMarker = idx === tabs.length - 1 && tabDropIndex === tabs.length;
-          return (
-            <div
-              key={item.id}
-              draggable
-              onClick={() => handlers.onSelectTab(item.id)}
-              onDragStart={(e) => {
-                e.stopPropagation();
-                activeTabDrag = { fromSide: side, tabId: item.id };
-                setDraggingTabId(item.id);
-                e.dataTransfer.setData(TAB_DRAG_MIME, JSON.stringify({ fromSide: side, tabId: item.id }));
-                e.dataTransfer.effectAllowed = 'move';
-              }}
-              onDragEnd={() => {
-                activeTabDrag = null;
-                setDraggingTabId(null);
-                setTabDropIndex(null);
-              }}
-              onDragOver={(e) => {
-                if (!isTabDragEvent(e)) return;
-                e.preventDefault();
-                e.stopPropagation();
-                e.dataTransfer.dropEffect = 'move';
-                const rect = e.currentTarget.getBoundingClientRect();
-                const nextIdx = e.clientX < rect.left + rect.width / 2 ? idx : idx + 1;
-                setTabDropIndex((cur) => (cur === nextIdx ? cur : nextIdx));
-              }}
-              onDrop={(e) => {
-                if (!isTabDragEvent(e)) return;
-                e.preventDefault();
-                e.stopPropagation();
-                const payload = readTabDragPayload(e);
-                const rect = e.currentTarget.getBoundingClientRect();
-                const targetIdx = e.clientX < rect.left + rect.width / 2 ? idx : idx + 1;
-                activeTabDrag = null;
-                setDraggingTabId(null);
-                setTabDropIndex(null);
-                if (payload) {
-                  handlers.onMoveTab(payload.fromSide, payload.tabId, side, targetIdx);
-                }
-              }}
-              className={`relative group flex items-center gap-1.5 px-2.5 h-7 text-xs leading-none rounded-t-md cursor-pointer border-t border-x max-w-[180px] shrink-0 transition-colors ${
-                isCur
-                  ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-strong)] font-medium'
-                  : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-              } ${isDragging ? 'opacity-45' : ''}`}
-            >
-              {showLeftMarker && (
-                <span className="pointer-events-none absolute -left-[3px] top-1 bottom-1 w-0.5 rounded-full bg-blue-500" />
-              )}
-              {showRightMarker && (
-                <span className="pointer-events-none absolute -right-[3px] top-1 bottom-1 w-0.5 rounded-full bg-blue-500" />
-              )}
-              {remote ? (
-                <Server className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
-              ) : (
-                <HardDrive className="w-3.5 h-3.5 text-blue-500 dark:text-blue-400 shrink-0" />
-              )}
-              <span className="truncate">{remote ? item.title : t('localTabTitle')}</span>
-              {tabs.length > 1 && (
-                <button
-                  draggable={false}
-                  onDragStart={(ev) => ev.preventDefault()}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    handlers.onCloseTab(item.id);
-                  }}
-                  className="opacity-50 group-hover:opacity-100 hover:text-rose-500 ml-0.5 rounded p-0.5"
-                  title={t('closeTabTip')}
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          );
-        })}
+        <FlipGroup flipKeys={tabs.map((x) => x.id)}>
+          {tabs.map((item, idx) => {
+            const isCur = item.id === tab.id;
+            const remote = item.endpointId !== 'local';
+            const isDragging = draggingTabId === item.id;
+            const showLeftMarker = tabDropIndex === idx;
+            const showRightMarker = idx === tabs.length - 1 && tabDropIndex === tabs.length;
+            return (
+              <div
+                key={item.id}
+                data-flip-key={item.id}
+                draggable
+                onClick={() => handlers.onSelectTab(item.id)}
+                onDragStart={(e) => {
+                  e.stopPropagation();
+                  activeTabDrag = { fromSide: side, tabId: item.id };
+                  setDraggingTabId(item.id);
+                  e.dataTransfer.setData(TAB_DRAG_MIME, JSON.stringify({ fromSide: side, tabId: item.id }));
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragEnd={() => {
+                  activeTabDrag = null;
+                  setDraggingTabId(null);
+                  setTabDropIndex(null);
+                }}
+                onDragOver={(e) => {
+                  if (!isTabDragEvent(e)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = 'move';
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const nextIdx = e.clientX < rect.left + rect.width / 2 ? idx : idx + 1;
+                  setTabDropIndex((cur) => (cur === nextIdx ? cur : nextIdx));
+                }}
+                onDrop={(e) => {
+                  if (!isTabDragEvent(e)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const payload = readTabDragPayload(e);
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const targetIdx = e.clientX < rect.left + rect.width / 2 ? idx : idx + 1;
+                  activeTabDrag = null;
+                  setDraggingTabId(null);
+                  setTabDropIndex(null);
+                  if (payload) {
+                    handlers.onMoveTab(payload.fromSide, payload.tabId, side, targetIdx);
+                  }
+                }}
+                className={`relative group flex items-center gap-1.5 px-2.5 h-7 text-xs leading-none rounded-t-md cursor-pointer border-t border-x max-w-[180px] shrink-0 transition-colors ${
+                  isCur
+                    ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-strong)] font-medium'
+                    : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                } ${isDragging ? 'opacity-45' : ''}`}
+              >
+                {showLeftMarker && (
+                  <span className="pointer-events-none absolute -left-[3px] top-1 bottom-1 w-0.5 rounded-full bg-blue-500" />
+                )}
+                {showRightMarker && (
+                  <span className="pointer-events-none absolute -right-[3px] top-1 bottom-1 w-0.5 rounded-full bg-blue-500" />
+                )}
+                {remote ? (
+                  <Server className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <HardDrive className="w-3.5 h-3.5 text-blue-500 dark:text-blue-400 shrink-0" />
+                )}
+                <span className="truncate">{remote ? item.title : t('localTabTitle')}</span>
+                {tabs.length > 1 && (
+                  <button
+                    draggable={false}
+                    onDragStart={(ev) => ev.preventDefault()}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      handlers.onCloseTab(item.id);
+                    }}
+                    className="opacity-50 group-hover:opacity-100 hover:text-rose-500 ml-0.5 rounded p-0.5"
+                    title={t('closeTabTip')}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </FlipGroup>
 
         <div className="h-7 flex items-center gap-0.5 ml-0.5 shrink-0">
           <button
@@ -931,28 +960,30 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
               })}
             </div>
 
-            {collapsedMenuOpen && collapsedCrumbs.collapsed.length > 0 && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="absolute left-6 top-8 z-40 min-w-[160px] max-w-[260px] py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-xl text-xs font-mono"
-              >
-                {collapsedCrumbs.collapsed.map((bc) => (
-                  <button
-                    key={bc.fullPath}
-                    type="button"
-                    onClick={() => {
-                      setCollapsedMenuOpen(false);
-                      handlers.onNavigate(tab.id, bc.fullPath);
-                    }}
-                    className="w-full px-2.5 py-1 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-1.5 truncate"
-                    title={bc.fullPath}
-                  >
-                    <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
-                    <span className="truncate">{bc.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+            <Presence variant="menu">
+              {collapsedMenuOpen && collapsedCrumbs.collapsed.length > 0 && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute left-6 top-8 z-40 min-w-[160px] max-w-[260px] py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-xl text-xs font-mono"
+                >
+                  {collapsedCrumbs.collapsed.map((bc) => (
+                    <button
+                      key={bc.fullPath}
+                      type="button"
+                      onClick={() => {
+                        setCollapsedMenuOpen(false);
+                        handlers.onNavigate(tab.id, bc.fullPath);
+                      }}
+                      className="w-full px-2.5 py-1 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-1.5 truncate"
+                      title={bc.fullPath}
+                    >
+                      <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                      <span className="truncate">{bc.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Presence>
           </div>
         )}
 
@@ -1216,6 +1247,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 <td colSpan={colCount} />
               </tr>
             )}
+            {tab.loading && total === 0 && (
+              <SkeletonRows rowHeight={rowHeight} optionalCols={visibleOptionalCols.length} />
+            )}
             {!tab.loading && total === 0 && (
               <tr>
                 <td colSpan={colCount} className="py-10 text-center text-[var(--text-muted)]">
@@ -1288,313 +1322,317 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
       )}
 
       {/* Column Customization Menu */}
-      {colMenu && (
-        <div
-          style={{ left: colMenu.x, top: colMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-48 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
-        >
-          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            {t('columnsMenuTitle')}
-          </div>
-          <div className="px-3 py-1 flex items-center justify-between text-[var(--text-muted)] opacity-60 cursor-default">
-            <span>{t('colName')}</span>
-            <Check className="w-3.5 h-3.5" />
-          </div>
-          {OPTIONAL_COLUMN_ORDER.map((col) => {
-            const checked = columnConfig.visible[col];
-            return (
-              <button
-                key={col}
-                type="button"
-                onClick={() => toggleColumnVisibility(col)}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center justify-between"
-              >
-                <span>{columnMeta[col].label}</span>
-                {checked && <Check className="w-3.5 h-3.5 text-blue-500" />}
-              </button>
-            );
-          })}
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
-          <button
-            type="button"
-            onClick={() => {
-              handleResetColumnWidths();
-              setColMenu(null);
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center gap-2"
+      <Presence variant="menu">
+        {colMenu && (
+          <div
+            style={{ left: colMenu.x, top: colMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-48 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
           >
-            <RotateCcw className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            <span>{t('columnsResetWidths')}</span>
-          </button>
-        </div>
-      )}
-
-      {/* Floating Context Menu */}
-      {ctxMenu && (() => {
-        const archiveTarget =
-          ctxMenu.entry && !ctxMenu.entry.isDir && selectedEntries.length <= 1 ? ctxMenu.entry : null;
-        const parsedArchive = archiveTarget ? parseArchiveName(archiveTarget.name) : null;
-        const compressTargets = selectedEntries.length > 0 ? selectedEntries : ctxMenu.entry ? [ctxMenu.entry] : [];
-        return (
-        <div
-          ref={ctxMenuRef}
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-60 max-h-[calc(100vh-16px)] overflow-y-auto py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
-        >
-          {ctxMenu.entry?.isDir && (
-            <button
-              onClick={() => {
-                handlers.onNavigate(tab.id, ctxMenu.entry!.path);
-                setCtxMenu(null);
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-            >
-              <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <span>{t('ctxOpen')}</span>
-            </button>
-          )}
-
-          {selectedEntries.length > 0 && (
+            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              {t('columnsMenuTitle')}
+            </div>
+            <div className="px-3 py-1 flex items-center justify-between text-[var(--text-muted)] opacity-60 cursor-default">
+              <span>{t('colName')}</span>
+              <Check className="w-3.5 h-3.5" />
+            </div>
+            {OPTIONAL_COLUMN_ORDER.map((col) => {
+              const checked = columnConfig.visible[col];
+              return (
+                <button
+                  key={col}
+                  type="button"
+                  onClick={() => toggleColumnVisibility(col)}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center justify-between"
+                >
+                  <span>{columnMeta[col].label}</span>
+                  {checked && <Check className="w-3.5 h-3.5 text-blue-500" />}
+                </button>
+              );
+            })}
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
             <button
               type="button"
               onClick={() => {
-                handlers.onCopyEntries(tab, selectedEntries);
+                handleResetColumnWidths();
+                setColMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center gap-2"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              <span>{t('columnsResetWidths')}</span>
+            </button>
+          </div>
+        )}
+      </Presence>
+
+      {/* Floating Context Menu */}
+      <Presence variant="menu">
+        {ctxMenu && (() => {
+          const archiveTarget =
+            ctxMenu.entry && !ctxMenu.entry.isDir && selectedEntries.length <= 1 ? ctxMenu.entry : null;
+          const parsedArchive = archiveTarget ? parseArchiveName(archiveTarget.name) : null;
+          const compressTargets = selectedEntries.length > 0 ? selectedEntries : ctxMenu.entry ? [ctxMenu.entry] : [];
+          return (
+          <div
+            ref={ctxMenuRef}
+            style={{ left: ctxMenu.x, top: ctxMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-60 max-h-[calc(100vh-16px)] overflow-y-auto py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
+          >
+            {ctxMenu.entry?.isDir && (
+              <button
+                onClick={() => {
+                  handlers.onNavigate(tab.id, ctxMenu.entry!.path);
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              >
+                <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>{t('ctxOpen')}</span>
+              </button>
+            )}
+  
+            {selectedEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  handlers.onCopyEntries(tab, selectedEntries);
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              >
+                <Copy className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <span>{t('ctxCopyEntries')}</span>
+                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+C</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={clipboardEndpoint !== tab.endpointId}
+              onClick={() => {
+                handlers.onPasteEntries(tab, ctxMenu.entry?.isDir ? ctxMenu.entry.path : tab.path);
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left enabled:hover:bg-[var(--bg-hover)] disabled:opacity-40 flex items-center gap-2"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <span>{t(ctxMenu.entry?.isDir ? 'ctxPasteIntoFolder' : 'ctxPasteEntries')}</span>
+              {!ctxMenu.entry?.isDir && <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+V</span>}
+            </button>
+  
+            {selectedEntries.length > 0 && (
+              <>
+                <button
+                  onClick={() => {
+                    handlers.onTransferToOpposite(tab, selectedEntries, 'copy');
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <span>{t('ctxCopyToOther')}</span>
+                  <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F5</span>
+                </button>
+                {tab.endpointId.startsWith('sftp:') && selectedEntries.every((entry) => !entry.isDir && !entry.isSymlink) && (
+                  <button
+                    onClick={() => {
+                      handlers.onDownloadSnapshot(tab, selectedEntries);
+                      setCtxMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  >
+                    <Download className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    <span>{t('ctxDownloadSnapshot')}</span>
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    handlers.onTransferToOpposite(tab, selectedEntries, 'move');
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>{t('ctxMoveToOther')}</span>
+                  <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F6</span>
+                </button>
+              </>
+            )}
+  
+            {ctxMenu.entry && !ctxMenu.entry.isDir && (
+              <>
+                <button
+                  onClick={() => {
+                    handlers.onLiveView(tab, ctxMenu.entry!);
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                >
+                  <Eye className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>{t('ctxLiveView')}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    handlers.onEditFile(tab, ctxMenu.entry!);
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+                  <span>{t('ctxEditLocal')}</span>
+                  <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F4</span>
+                </button>
+                <button
+                  onClick={() => {
+                    handlers.onOpenWith(tab, ctxMenu.entry!);
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                >
+                  <AppWindow className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <span>{t('ctxOpenWith')}</span>
+                </button>
+              </>
+            )}
+  
+            {(parsedArchive || compressTargets.length > 0) && (
+              <>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                {parsedArchive && archiveTarget && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handlers.onExtract(tab, archiveTarget, false);
+                        setCtxMenu(null);
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                    >
+                      <PackageOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span>{t('ctxExtractHere')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handlers.onExtract(tab, archiveTarget, true);
+                        setCtxMenu(null);
+                      }}
+                      title={t('ctxExtractToFolder', { name: parsedArchive.stem })}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                    >
+                      <PackageOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span className="truncate">{t('ctxExtractToFolder', { name: parsedArchive.stem })}</span>
+                    </button>
+                  </>
+                )}
+                {compressTargets.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handlers.onCompress(tab, compressTargets);
+                      setCtxMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  >
+                    <Archive className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>{t('ctxCompress')}</span>
+                  </button>
+                )}
+              </>
+            )}
+  
+            {ctxMenu.entry && (
+              <>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button
+                  onClick={() => {
+                    handlers.onCopyPath(ctxMenu.entry!.path);
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                >
+                  <Copy className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  <span>{t('ctxCopyPath')}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    handlers.onRename(tab, ctxMenu.entry!);
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  <span>{t('ctxRename')}</span>
+                  <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F2</span>
+                </button>
+                <button
+                  onClick={() => {
+                    handlers.onRemove(tab, selectedEntries.length > 0 ? selectedEntries : [ctxMenu.entry!]);
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center gap-2"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('ctxDelete')}</span>
+                  <span className="ml-auto text-[10px] font-mono opacity-75">Del</span>
+                </button>
+              </>
+            )}
+  
+            {hasEntryOrSelectionActions && <div className="my-1 border-t border-[var(--border-subtle)]" />}
+  
+            <button
+              onClick={() => {
+                handlers.onCreateFile(tab);
                 setCtxMenu(null);
               }}
               className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
             >
-              <Copy className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-              <span>{t('ctxCopyEntries')}</span>
-              <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+C</span>
+              <FilePlus className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <span>{t('ctxNewFile')}</span>
             </button>
-          )}
-          <button
-            type="button"
-            disabled={clipboardEndpoint !== tab.endpointId}
-            onClick={() => {
-              handlers.onPasteEntries(tab, ctxMenu.entry?.isDir ? ctxMenu.entry.path : tab.path);
-              setCtxMenu(null);
-            }}
-            className="w-full px-3 py-1.5 text-left enabled:hover:bg-[var(--bg-hover)] disabled:opacity-40 flex items-center gap-2"
-          >
-            <ClipboardPaste className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-            <span>{t(ctxMenu.entry?.isDir ? 'ctxPasteIntoFolder' : 'ctxPasteEntries')}</span>
-            {!ctxMenu.entry?.isDir && <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+V</span>}
-          </button>
-
-          {selectedEntries.length > 0 && (
-            <>
-              <button
-                onClick={() => {
-                  handlers.onTransferToOpposite(tab, selectedEntries, 'copy');
-                  setCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-              >
-                <ArrowRightLeft className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                <span>{t('ctxCopyToOther')}</span>
-                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F5</span>
-              </button>
-              {tab.endpointId.startsWith('sftp:') && selectedEntries.every((entry) => !entry.isDir && !entry.isSymlink) && (
-                <button
-                  onClick={() => {
-                    handlers.onDownloadSnapshot(tab, selectedEntries);
-                    setCtxMenu(null);
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-                >
-                  <Download className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                  <span>{t('ctxDownloadSnapshot')}</span>
-                </button>
-              )}
-              <button
-                onClick={() => {
-                  handlers.onTransferToOpposite(tab, selectedEntries, 'move');
-                  setCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-              >
-                <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span>{t('ctxMoveToOther')}</span>
-                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F6</span>
-              </button>
-            </>
-          )}
-
-          {ctxMenu.entry && !ctxMenu.entry.isDir && (
-            <>
-              <button
-                onClick={() => {
-                  handlers.onLiveView(tab, ctxMenu.entry!);
-                  setCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-              >
-                <Eye className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span>{t('ctxLiveView')}</span>
-              </button>
-              <button
-                onClick={() => {
-                  handlers.onEditFile(tab, ctxMenu.entry!);
-                  setCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-              >
-                <FileCode2 className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-                <span>{t('ctxEditLocal')}</span>
-                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F4</span>
-              </button>
-              <button
-                onClick={() => {
-                  handlers.onOpenWith(tab, ctxMenu.entry!);
-                  setCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-              >
-                <AppWindow className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                <span>{t('ctxOpenWith')}</span>
-              </button>
-            </>
-          )}
-
-          {(parsedArchive || compressTargets.length > 0) && (
-            <>
-              <div className="my-1 border-t border-[var(--border-subtle)]" />
-              {parsedArchive && archiveTarget && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handlers.onExtract(tab, archiveTarget, false);
-                      setCtxMenu(null);
-                    }}
-                    className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-                  >
-                    <PackageOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    <span>{t('ctxExtractHere')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handlers.onExtract(tab, archiveTarget, true);
-                      setCtxMenu(null);
-                    }}
-                    title={t('ctxExtractToFolder', { name: parsedArchive.stem })}
-                    className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-                  >
-                    <PackageOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    <span className="truncate">{t('ctxExtractToFolder', { name: parsedArchive.stem })}</span>
-                  </button>
-                </>
-              )}
-              {compressTargets.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handlers.onCompress(tab, compressTargets);
-                    setCtxMenu(null);
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-                >
-                  <Archive className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                  <span>{t('ctxCompress')}</span>
-                </button>
-              )}
-            </>
-          )}
-
-          {ctxMenu.entry && (
-            <>
-              <div className="my-1 border-t border-[var(--border-subtle)]" />
-              <button
-                onClick={() => {
-                  handlers.onCopyPath(ctxMenu.entry!.path);
-                  setCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-              >
-                <Copy className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                <span>{t('ctxCopyPath')}</span>
-              </button>
-              <button
-                onClick={() => {
-                  handlers.onRename(tab, ctxMenu.entry!);
-                  setCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-              >
-                <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                <span>{t('ctxRename')}</span>
-                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F2</span>
-              </button>
-              <button
-                onClick={() => {
-                  handlers.onRemove(tab, selectedEntries.length > 0 ? selectedEntries : [ctxMenu.entry!]);
-                  setCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center gap-2"
-              >
-                <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{t('ctxDelete')}</span>
-                <span className="ml-auto text-[10px] font-mono opacity-75">Del</span>
-              </button>
-            </>
-          )}
-
-          {hasEntryOrSelectionActions && <div className="my-1 border-t border-[var(--border-subtle)]" />}
-
-          <button
-            onClick={() => {
-              handlers.onCreateFile(tab);
-              setCtxMenu(null);
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-          >
-            <FilePlus className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            <span>{t('ctxNewFile')}</span>
-          </button>
-          <button
-            onClick={() => {
-              handlers.onMkdir(tab);
-              setCtxMenu(null);
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-          >
-            <FolderPlus className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            <span>{t('ctxNewFolder')}</span>
-            <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F7</span>
-          </button>
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
-          <button
-            onClick={() => {
-              handlers.onSelectionChange(
-                tab.id,
-                visibleEntries.map((e) => e.path),
-                visibleEntries.length > 0 ? 0 : -1,
-              );
-              setCtxMenu(null);
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-          >
-            <span className="w-3.5 text-center font-mono text-[10px] text-[var(--text-muted)] shrink-0">A</span>
-            <span>{t('ctxSelectAll')}</span>
-            <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+A</span>
-          </button>
-          <button
-            onClick={() => {
-              handlers.onRefresh(tab.id);
-              setCtxMenu(null);
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            <span>{t('ctxRefresh')}</span>
-          </button>
-        </div>
-        );
-      })()}
+            <button
+              onClick={() => {
+                handlers.onMkdir(tab);
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+            >
+              <FolderPlus className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <span>{t('ctxNewFolder')}</span>
+              <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F7</span>
+            </button>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <button
+              onClick={() => {
+                handlers.onSelectionChange(
+                  tab.id,
+                  visibleEntries.map((e) => e.path),
+                  visibleEntries.length > 0 ? 0 : -1,
+                );
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+            >
+              <span className="w-3.5 text-center font-mono text-[10px] text-[var(--text-muted)] shrink-0">A</span>
+              <span>{t('ctxSelectAll')}</span>
+              <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+A</span>
+            </button>
+            <button
+              onClick={() => {
+                handlers.onRefresh(tab.id);
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <span>{t('ctxRefresh')}</span>
+            </button>
+          </div>
+          );
+        })()}
+      </Presence>
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -17,6 +17,7 @@ import type { TransferItem, TransferTask } from '../types/models';
 import { formatBytes, formatSpeed, routeBadge, stateBadge } from '../utils/format';
 import { api } from '../api/bridge';
 import { getStoredPref, setStoredPref } from '../utils/storage';
+import { MOTION_BASE_MS, usePresenceState } from '../utils/motion';
 import { useI18n, type I18nKey } from '../i18n';
 
 type DrawerTab = 'all' | 'active' | 'done' | 'failed';
@@ -145,7 +146,7 @@ const TaskRow: React.FC<{
       {/* Progress bar */}
       <div className="mt-1 h-1 w-full bg-[var(--bg-elevated)] rounded overflow-hidden">
         <div
-          className={`h-full transition-all ${
+          className={`h-full w-full progress-fill ${
             task.state === 'failed'
               ? 'bg-rose-500'
               : task.state === 'done'
@@ -154,7 +155,7 @@ const TaskRow: React.FC<{
                   ? 'bg-amber-500'
                   : 'bg-blue-500'
           }`}
-          style={{ width: `${pct}%` }}
+          style={{ transform: `scaleX(${pct / 100})` }}
         />
       </div>
 
@@ -236,6 +237,20 @@ export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actio
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const expandedRef = useRef<string | null>(null);
   const [taskItems, setTaskItems] = useState<Record<string, TransferItem[]>>({});
+
+  // Expand/collapse animation: the body stays mounted while it collapses, and
+  // opens from a committed 0 px height so the change to `height` transitions.
+  const body = usePresenceState(open, MOTION_BASE_MS);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(open);
+  useLayoutEffect(() => {
+    if (!open) {
+      setExpanded(false);
+      return;
+    }
+    void bodyRef.current?.offsetHeight;
+    setExpanded(true);
+  }, [open]);
 
   useEffect(() => {
     setStoredPref(DRAWER_OPEN_SUFFIX, open ? '1' : '0');
@@ -399,10 +414,13 @@ export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actio
         </div>
       </div>
 
-      {open && (
+      {body.mounted && (
         <div
-          style={{ height: `${height}px` }}
-          className="overflow-auto divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] select-text"
+          ref={bodyRef}
+          inert={!open}
+          data-resizing={resizing}
+          style={{ height: `${expanded ? height : 0}px` }}
+          className="drawer-body overflow-auto divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] select-text"
         >
           {filteredTasks.length === 0 ? (
             <div className="h-full flex items-center justify-center px-4 text-center text-xs text-[var(--text-muted)]">

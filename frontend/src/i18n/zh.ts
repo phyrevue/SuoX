@@ -50,6 +50,8 @@ export const zh = {
   settingsSnapshotDownloadDesc: '远程复制到本地时，下载文件在打开时已有的内容，并校验 SHA-256。',
   settingsServerToServer: '跨服务器直传',
   settingsServerToServerMin: '文件大小大于（MiB）',
+  settingsServerToServerMaxConcurrent: '每站最大并发直传数',
+  settingsServerToServerMaxConcurrentDesc: '超出的跨服直传任务会自动排队等待，避免同时连接过多触发远端 SSH MaxSessions / MaxStartups 限制而降级为本地中转。',
   settingsServerToServerDesc: '0 表示不限大小。未达到门槛或关闭时，文件经本机中转。直传仍需站点授权。',
   settingsFontSize: '列表字体大小',
   settingsFontReset: '重置',
@@ -61,6 +63,8 @@ export const zh = {
   settingsNoExtReset: '恢复每次询问',
   settingsVim: 'Vim 键盘导航',
   settingsVimDesc: '使用 j / k / h / l / G 快速浏览目录',
+  settingsReduceMotion: '减少动画',
+  settingsReduceMotionDesc: '关闭界面过渡和动画效果。系统开启“减少动态效果”时会自动生效。',
 
   // Pane & File Table
   localTabTitle: '本地',

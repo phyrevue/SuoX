@@ -749,3 +749,248 @@ func TestWriteRemoteTempFileCommandCreatesOwnerOnlyFile(t *testing.T) {
 		t.Fatalf("mode = %o, want 0600", info.Mode().Perm())
 	}
 }
+
+type gatedS2SProvider struct {
+	mu      sync.Mutex
+	active  map[string]int
+	peak    map[string]int
+	started chan string
+	release chan struct{}
+	delay   time.Duration
+}
+
+func (p *gatedS2SProvider) Probe(ctx context.Context, kind store.TaskKind, srcEndpoint, dstEndpoint string) S2SRouteDecision {
+	return S2SRouteDecision{RouteMode: store.RouteS2SPush}
+}
+
+func (p *gatedS2SProvider) Open(ctx context.Context, kind store.TaskKind, taskID string, mode store.RouteMode, srcEndpoint, dstEndpoint string) (S2STransport, error) {
+	key := srcEndpoint + "->" + dstEndpoint
+	p.mu.Lock()
+	if p.active == nil {
+		p.active = make(map[string]int)
+		p.peak = make(map[string]int)
+	}
+	p.active[key]++
+	if p.active[key] > p.peak[key] {
+		p.peak[key] = p.active[key]
+	}
+	p.mu.Unlock()
+	if p.started != nil {
+		p.started <- taskID
+	}
+	return &gatedS2STransport{
+		provider: p,
+		key:      key,
+		mode:     mode,
+		release:  p.release,
+		delay:    p.delay,
+	}, nil
+}
+
+type gatedS2STransport struct {
+	provider *gatedS2SProvider
+	key      string
+	mode     store.RouteMode
+	release  chan struct{}
+	delay    time.Duration
+	once     sync.Once
+}
+
+func (t *gatedS2STransport) Mode() store.RouteMode { return t.mode }
+
+func (t *gatedS2STransport) TransferFile(ctx context.Context, item store.TransferItem, stageDstPath, partialDirName string, onProgress func(RsyncProgress)) error {
+	if t.release != nil {
+		select {
+		case <-t.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if t.delay > 0 {
+		select {
+		case <-time.After(t.delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	data, err := os.ReadFile(item.SrcPath)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(stageDstPath, data, 0o644)
+}
+
+func (t *gatedS2STransport) Close() error {
+	t.once.Do(func() {
+		t.provider.mu.Lock()
+		t.provider.active[t.key]--
+		t.provider.mu.Unlock()
+	})
+	return nil
+}
+
+func TestS2SConcurrencyLimitQueuesExcessTasksWithoutFallback(t *testing.T) {
+	db, srcDir, dstDir := newTestEnv(t)
+	fsA := &mockFS{LocalFS: vfs.NewLocalFS(), customID: "sftp:a", kind: vfs.EndpointSFTP, remoteFullHash: true}
+	fsB := &mockFS{LocalFS: vfs.NewLocalFS(), customID: "sftp:b", kind: vfs.EndpointSFTP, remoteFullHash: true}
+	fsC := &mockFS{LocalFS: vfs.NewLocalFS(), customID: "sftp:c", kind: vfs.EndpointSFTP, remoteFullHash: true}
+	fsD := &mockFS{LocalFS: vfs.NewLocalFS(), customID: "sftp:d", kind: vfs.EndpointSFTP, remoteFullHash: true}
+
+	q := NewQueue(db, func(id string) (EndpointInfo, error) {
+		switch id {
+		case fsA.ID():
+			return EndpointInfo{FS: fsA}, nil
+		case fsB.ID():
+			return EndpointInfo{FS: fsB}, nil
+		case fsC.ID():
+			return EndpointInfo{FS: fsC}, nil
+		default:
+			return EndpointInfo{FS: fsD}, nil
+		}
+	}, nil)
+	prov := &gatedS2SProvider{delay: 60 * time.Millisecond}
+	q.SetS2SProvider(prov)
+
+	var tasks []store.TransferTask
+	for i := 0; i < 6; i++ {
+		p := filepath.Join(srcDir, fmt.Sprintf("f%d.npz", i))
+		writeRandomFile(t, p, 32*1024)
+		task, err := q.Enqueue(t.Context(), EnqueueRequest{
+			Kind:           store.TaskCopy,
+			SrcEndpoint:    fsA.ID(),
+			DstEndpoint:    fsB.ID(),
+			SrcPath:        p,
+			DstDir:         dstDir,
+			ServerToServer: ServerToServerPolicy{MaxConcurrent: 2},
+		})
+		if err != nil {
+			t.Fatalf("enqueue %d: %v", i, err)
+		}
+		tasks = append(tasks, task)
+	}
+	// An unrelated server pair (c -> d) must be able to run concurrently as well.
+	otherSrc := filepath.Join(srcDir, "other.npz")
+	writeRandomFile(t, otherSrc, 32*1024)
+	otherTask, err := q.Enqueue(t.Context(), EnqueueRequest{
+		Kind:           store.TaskCopy,
+		SrcEndpoint:    fsC.ID(),
+		DstEndpoint:    fsD.ID(),
+		SrcPath:        otherSrc,
+		DstDir:         dstDir,
+		ServerToServer: ServerToServerPolicy{MaxConcurrent: 2},
+	})
+	if err != nil {
+		t.Fatalf("enqueue other: %v", err)
+	}
+
+	for _, task := range tasks {
+		q.WaitTask(task.ID)
+		got, err := db.GetTask(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != store.StateDone {
+			t.Fatalf("task %s state=%s err=%q, want done", task.ID, got.State, got.ErrorMsg)
+		}
+		if got.RouteMode != store.RouteS2SPush {
+			t.Fatalf("task %s fell back to %s instead of staying direct S2S", task.ID, got.RouteMode)
+		}
+	}
+	q.WaitTask(otherTask.ID)
+	if got, err := db.GetTask(otherTask.ID); err != nil || got.State != store.StateDone || got.RouteMode != store.RouteS2SPush {
+		t.Fatalf("other pair task unexpected result: %+v err=%v", got, err)
+	}
+
+	prov.mu.Lock()
+	peakAB := prov.peak["sftp:a->sftp:b"]
+	prov.mu.Unlock()
+	if peakAB > 2 {
+		t.Fatalf("peak concurrent S2S tasks for a->b = %d, want <= 2", peakAB)
+	}
+	if peakAB < 2 {
+		t.Fatalf("expected 2 concurrent S2S tasks to run in parallel, got peak %d", peakAB)
+	}
+}
+
+func TestS2SQueuedTaskCancelAndDynamicLimitIncrease(t *testing.T) {
+	db, srcDir, dstDir := newTestEnv(t)
+	fsA := &mockFS{LocalFS: vfs.NewLocalFS(), customID: "sftp:a", kind: vfs.EndpointSFTP, remoteFullHash: true}
+	fsB := &mockFS{LocalFS: vfs.NewLocalFS(), customID: "sftp:b", kind: vfs.EndpointSFTP, remoteFullHash: true}
+
+	q := NewQueue(db, func(id string) (EndpointInfo, error) {
+		if id == fsA.ID() {
+			return EndpointInfo{FS: fsA}, nil
+		}
+		return EndpointInfo{FS: fsB}, nil
+	}, nil)
+	release := make(chan struct{})
+	started := make(chan string, 4)
+	prov := &gatedS2SProvider{started: started, release: release}
+	q.SetS2SProvider(prov)
+	q.SetS2SMaxConcurrent(1)
+
+	mkTask := func(name string) store.TransferTask {
+		p := filepath.Join(srcDir, name)
+		writeRandomFile(t, p, 16*1024)
+		task, err := q.Enqueue(t.Context(), EnqueueRequest{
+			Kind:           store.TaskCopy,
+			SrcEndpoint:    fsA.ID(),
+			DstEndpoint:    fsB.ID(),
+			SrcPath:        p,
+			DstDir:         dstDir,
+			ServerToServer: ServerToServerPolicy{MaxConcurrent: 1},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+
+	t1 := mkTask("q1.bin")
+	select {
+	case id := <-started:
+		if id != t1.ID {
+			t.Fatalf("first started = %s, want %s", id, t1.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for t1 to start")
+	}
+
+	t2 := mkTask("q2.bin")
+	t3 := mkTask("q3.bin")
+
+	// Wait briefly to confirm t2 and t3 do not start while limit is 1.
+	select {
+	case id := <-started:
+		t.Fatalf("task %s started despite S2S concurrency cap of 1", id)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// Cancel t2 while queued in StatePending.
+	if err := q.CancelTask(t2.ID); err != nil {
+		t.Fatalf("CancelTask(t2): %v", err)
+	}
+	if got, err := db.GetTask(t2.ID); err != nil || got.State != store.StateCanceled {
+		t.Fatalf("t2 after cancel = %+v (err=%v), want canceled", got, err)
+	}
+
+	// Raising the limit dynamically to 2 must immediately wake t3 while t1 is still running.
+	q.SetS2SMaxConcurrent(2)
+	select {
+	case id := <-started:
+		if id != t3.ID {
+			t.Fatalf("woken task = %s, want %s", id, t3.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("t3 did not wake up after SetS2SMaxConcurrent(2)")
+	}
+
+	close(release)
+	q.WaitTask(t1.ID)
+	q.WaitTask(t3.ID)
+	for _, id := range []string{t1.ID, t3.ID} {
+		if got, err := db.GetTask(id); err != nil || got.State != store.StateDone || got.RouteMode != store.RouteS2SPush {
+			t.Fatalf("task %s final = %+v (err=%v), want done via S2S push", id, got, err)
+		}
+	}
+}

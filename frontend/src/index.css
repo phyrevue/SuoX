@@ -132,47 +132,175 @@ html, body, #root {
   background: var(--scrollbar-hover);
 }
 
-@keyframes tooltip-in-bottom {
-  from {
-    opacity: 0;
-    transform: translateY(-2px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
+/* ------------------------------------------------------------------------ */
+/* Motion                                                                     */
+/* Durations mirror utils/motion.tsx (MOTION_EXIT_MS / MOTION_BASE_MS).       */
+/* Animate only opacity and transform: on Linux WebKit's partial-damage       */
+/* compositing is disabled, so every animated frame repaints the whole view.  */
+/* ------------------------------------------------------------------------ */
+:root {
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-exit-dialog: 120ms;
+  --motion-exit-menu: 90ms;
+  --motion-exit-toast: 160ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-exit-dialog: 0ms;
+    --motion-exit-menu: 0ms;
+    --motion-exit-toast: 0ms;
   }
 }
 
-@keyframes tooltip-in-top {
-  from {
-    opacity: 0;
-    transform: translateY(2px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+html[data-motion="reduce"] {
+  --motion-fast: 0ms;
+  --motion-base: 0ms;
+  --motion-exit-dialog: 0ms;
+  --motion-exit-menu: 0ms;
+  --motion-exit-toast: 0ms;
 }
 
-.tooltip-enter-bottom {
-  animation: tooltip-in-bottom 120ms cubic-bezier(0.16, 1, 0.3, 1);
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
-.tooltip-enter-top {
-  animation: tooltip-in-top 120ms cubic-bezier(0.16, 1, 0.3, 1);
+@keyframes fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 @keyframes dialog-in {
-  from {
-    opacity: 0;
-    transform: scale(0.98) translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+  from { opacity: 0; transform: scale(0.97) translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes dialog-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: scale(0.98) translateY(2px); }
+}
+
+/* Menus keep their measured size (no scale) because context menus clamp
+   themselves to the viewport with getBoundingClientRect on mount. */
+@keyframes menu-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes toast-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(4px); }
+}
+
+@keyframes tooltip-in-bottom {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes tooltip-in-top {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
+
+.tooltip-enter-bottom {
+  animation: tooltip-in-bottom var(--motion-fast) var(--ease-out);
+}
+
+.tooltip-enter-top {
+  animation: tooltip-in-top var(--motion-fast) var(--ease-out);
 }
 
 .dialog-enter {
-  animation: dialog-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: dialog-in var(--motion-base) var(--ease-out);
+}
+
+/* <Presence> wrappers (display: contents) — see utils/motion.tsx.
+   dialog: the child is the full-screen overlay; its first child is the panel. */
+[data-pv="dialog"][data-presence="enter"] > * {
+  animation: fade-in var(--motion-base) var(--ease-out);
+}
+[data-pv="dialog"][data-presence="enter"] > * > :first-child {
+  animation: dialog-in var(--motion-base) var(--ease-out);
+}
+[data-pv="dialog"][data-presence="exit"] > * {
+  animation: fade-out var(--motion-exit-dialog) var(--ease-in) forwards;
+}
+[data-pv="dialog"][data-presence="exit"] > * > :first-child {
+  animation: dialog-out var(--motion-exit-dialog) var(--ease-in) forwards;
+}
+
+[data-pv="window"][data-presence="enter"] > * {
+  animation: dialog-in var(--motion-base) var(--ease-out);
+}
+[data-pv="window"][data-presence="exit"] > * {
+  animation: dialog-out var(--motion-exit-dialog) var(--ease-in) forwards;
+}
+
+[data-pv="menu"][data-presence="enter"] > * {
+  animation: menu-in var(--motion-fast) var(--ease-out);
+}
+[data-pv="menu"][data-presence="exit"] > * {
+  animation: fade-out var(--motion-exit-menu) var(--ease-in) forwards;
+}
+
+[data-pv="toast"][data-presence="enter"] > * {
+  animation: toast-in var(--motion-base) var(--ease-out);
+}
+[data-pv="toast"][data-presence="exit"] > * {
+  animation: toast-out var(--motion-exit-toast) var(--ease-in) forwards;
+}
+
+[data-presence="exit"] > * {
+  pointer-events: none;
+}
+
+/* Transfer drawer body: height is driven inline; the transition is disabled
+   while the user drags the resize handle. */
+.drawer-body {
+  transition: height var(--motion-base) var(--ease-in-out);
+}
+.drawer-body[data-resizing="true"] {
+  transition: none;
+}
+
+/* Directory-loading skeleton (FilePane SkeletonRows). Rows stay invisible for
+   the first 150 ms so fast listings never flash placeholders. */
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+.skeleton-row {
+  animation: fade-in var(--motion-base) var(--ease-out) 150ms backwards;
+}
+.skeleton-bar {
+  display: inline-block;
+  border-radius: 3px;
+  background-color: var(--bg-elevated);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-bar { animation: none; }
+}
+html[data-motion="reduce"] .skeleton-bar {
+  animation: none;
+}
+
+/* Determinate progress bars: scale instead of width so updates never relayout. */
+.progress-fill {
+  transform-origin: left center;
+  transition:
+    transform var(--motion-base) var(--ease-out),
+    background-color var(--motion-base) var(--ease-out);
 }

@@ -51,6 +51,8 @@ export const ko: Record<I18nKey, string> = {
   settingsSnapshotDownloadDesc: '원격 파일을 로컬로 복사할 때 열기 시점의 바이트를 캡처하고 SHA-256으로 검증합니다.',
   settingsServerToServer: '서버 간 직접 전송',
   settingsServerToServerMin: '파일 크기 임계값 초과 (MiB)',
+  settingsServerToServerMaxConcurrent: '사이트당 최대 동시 직접 전송 수',
+  settingsServerToServerMaxConcurrentDesc: '초과된 직접 전송 작업은 자동으로 대기열에 등록되어 원격 SSH MaxSessions / MaxStartups 제한으로 인한 로컬 릴레이 전환을 방지합니다.',
   settingsServerToServerDesc: '0은 모든 크기를 허용합니다. 임계값 이하의 파일은 로컬 중계를 사용합니다. 직접 전송에는 사이트 권한이 필요합니다.',
   settingsFontSize: '목록 글꼴 크기',
   settingsFontReset: '재설정',
@@ -62,6 +64,8 @@ export const ko: Record<I18nKey, string> = {
   settingsNoExtReset: '매번 묻기',
   settingsVim: 'Vim 탐색',
   settingsVimDesc: 'j / k / h / l / G 키로 목록 탐색',
+  settingsReduceMotion: '애니메이션 줄이기',
+  settingsReduceMotionDesc: '화면 전환 효과와 애니메이션을 끕니다. 시스템에서 동작 줄이기가 켜져 있으면 자동으로 적용됩니다.',
 
   localTabTitle: '로컬',
   connectBtn: '연결',

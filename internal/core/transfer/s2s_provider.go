@@ -255,7 +255,7 @@ func (p *PoolS2SProvider) openPassword(ctx context.Context, kind store.TaskKind,
 		_ = transport.Close()
 		return nil, err
 	}
-	live, err := openPasswordS2S(scope, mode, initiator, peer, password, hint.dialHost)
+	live, err := openPasswordS2SWithPool(scope, mode, p.pool, initiator, peer, password, hint.dialHost)
 	if err != nil {
 		p.mu.Lock()
 		if p.passwordHints[pair] == hint {

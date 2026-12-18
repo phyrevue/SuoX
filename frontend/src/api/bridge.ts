@@ -51,6 +51,7 @@ interface WailsAppBindings {
   ) => Promise<string>;
   ExtractArchive: (endpointID: string, archivePath: string, intoSubdir: boolean) => Promise<string>;
   EnqueueTransfer: (req: EnqueueRequest) => Promise<TransferTask>;
+  SetS2SMaxConcurrent?: (limit: number) => Promise<void>;
   ChooseSnapshotDirectory: (title: string) => Promise<string>;
   ListTasks: () => Promise<TransferTask[]>;
   ListTaskItems: (taskID: string) => Promise<TransferItem[]>;
@@ -127,6 +128,10 @@ export const api = {
   extractArchive: (endpointID: string, archivePath: string, intoSubdir: boolean) =>
     app().ExtractArchive(endpointID, archivePath, intoSubdir),
   enqueueTransfer: (req: EnqueueRequest) => app().EnqueueTransfer(req),
+  setS2SMaxConcurrent: (limit: number) => {
+    const b = window.go?.main?.App;
+    return b?.SetS2SMaxConcurrent ? b.SetS2SMaxConcurrent(limit) : Promise.resolve();
+  },
   chooseSnapshotDirectory: (title: string) => app().ChooseSnapshotDirectory(title),
   listTasks: () => app().ListTasks(),
   listTaskItems: (taskID: string) => app().ListTaskItems(taskID),

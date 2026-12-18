@@ -51,6 +51,8 @@ export const pt: Record<I18nKey, string> = {
   settingsSnapshotDownloadDesc: 'Ao copiar arquivos remotos localmente, captura os bytes presentes na abertura e verifica com SHA-256.',
   settingsServerToServer: 'Transferências diretas servidor-a-servidor',
   settingsServerToServerMin: 'Tamanho do arquivo maior que (MiB)',
+  settingsServerToServerMaxConcurrent: 'Transferências diretas simultâneas máx. por site',
+  settingsServerToServerMaxConcurrentDesc: 'Transferências diretas adicionais entram automaticamente na fila para evitar os limites SSH MaxSessions / MaxStartups e o fallback para retransmissão local.',
   settingsServerToServerDesc: '0 permite arquivos de qualquer tamanho. Arquivos iguais ou abaixo do limite usam o relay local. Transferências diretas ainda exigem autorização do site.',
   settingsFontSize: 'Tamanho da fonte da lista',
   settingsFontReset: 'Redefinir',
@@ -62,6 +64,8 @@ export const pt: Record<I18nKey, string> = {
   settingsNoExtReset: 'Perguntar sempre',
   settingsVim: 'Navegação Vim',
   settingsVimDesc: 'Navegar listas com j / k / h / l / G',
+  settingsReduceMotion: 'Reduzir animações',
+  settingsReduceMotionDesc: 'Desativa as transições e animações da interface. Aplicado automaticamente quando o sistema pede movimento reduzido.',
 
   localTabTitle: 'Local',
   connectBtn: 'Conectar',

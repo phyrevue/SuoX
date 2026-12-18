@@ -184,8 +184,14 @@ func (p *Pool) buildClientConfig(site store.Site, secretOverride string) (*ssh.C
 }
 
 // DialDedicated creates a brand-new, isolated *ssh.Client (never shared in the pool).
-// Used by Phase 2 S2S transfer tasks so each task can register its own isolated virtual SSH Agent.
+// Used by Phase 2 S2S transfer tasks so each task can register its own isolated virtual SSH Agent
+// or run password S2S without competing for MaxSessions on the primary SFTP connection.
 func (p *Pool) DialDedicated(ctx context.Context, site store.Site, secretOverride string) (*ssh.Client, error) {
+	if secretOverride == "" {
+		p.mu.RLock()
+		secretOverride = p.lastSecrets[site.ID]
+		p.mu.RUnlock()
+	}
 	client, _, err := p.dialDedicatedWithHostKey(ctx, site, secretOverride)
 	return client, err
 }

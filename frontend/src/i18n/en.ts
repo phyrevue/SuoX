@@ -51,6 +51,8 @@ export const en: Record<I18nKey, string> = {
   settingsSnapshotDownloadDesc: 'When copying remote files locally, capture the bytes present at open and verify them with SHA-256.',
   settingsServerToServer: 'Direct Server-to-Server Transfers',
   settingsServerToServerMin: 'File size greater than (MiB)',
+  settingsServerToServerMaxConcurrent: 'Max concurrent direct transfers per site',
+  settingsServerToServerMaxConcurrentDesc: 'Additional direct transfers queue automatically instead of exceeding remote SSH MaxSessions / MaxStartups limits and falling back to local relay.',
   settingsServerToServerDesc: '0 allows files of any size. Files at or below the threshold use the local relay. Direct transfers still require site authorization.',
   settingsFontSize: 'List Font Size',
   settingsFontReset: 'Reset',
@@ -62,6 +64,8 @@ export const en: Record<I18nKey, string> = {
   settingsNoExtReset: 'Ask every time',
   settingsVim: 'Vim Navigation',
   settingsVimDesc: 'Navigate lists with j / k / h / l / G',
+  settingsReduceMotion: 'Reduce animations',
+  settingsReduceMotionDesc: 'Turn off interface transitions and animations. Applied automatically when the system asks for reduced motion.',
 
   localTabTitle: 'Local',
   connectBtn: 'Connect',

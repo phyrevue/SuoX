@@ -33,7 +33,16 @@ const (
 	taskProgressEmitInterval     = 150 * time.Millisecond
 	taskDBPersistInterval        = 250 * time.Millisecond
 	itemBatchFlushCount          = 32
+	DefaultS2SMaxConcurrent      = 4
+	MaxS2SMaxConcurrent          = 8
 )
+
+type s2sWaiter struct {
+	epA     string
+	epB     string
+	ch      chan struct{}
+	granted bool
+}
 
 type progressAggregatorKey struct{}
 type createdDirsKey struct{}
@@ -315,26 +324,156 @@ type Queue struct {
 	s2s         S2SProvider
 	FileWorkers int
 
-	mu         sync.Mutex
-	cancels    map[string]context.CancelFunc
-	reasons    map[string]store.ItemState // StatePaused or StateCanceled
-	doneChans  map[string]chan struct{}
-	autoResume map[string]map[string]bool // endpointID -> set of taskIDs suspended on disconnect
-	onEvent    func(ProgressEvent)
+	mu               sync.Mutex
+	cancels          map[string]context.CancelFunc
+	reasons          map[string]store.ItemState // StatePaused or StateCanceled
+	doneChans        map[string]chan struct{}
+	autoResume       map[string]map[string]bool // endpointID -> set of taskIDs suspended on disconnect
+	s2sMaxConcurrent int
+	s2sInFlight      map[string]int
+	s2sWaiters       []*s2sWaiter
+	onEvent          func(ProgressEvent)
 }
 
 func NewQueue(db *store.DB, resolve FSResolver, onEvent func(ProgressEvent)) *Queue {
 	q := &Queue{
-		db:         db,
-		resolve:    resolve,
-		cancels:    make(map[string]context.CancelFunc),
-		reasons:    make(map[string]store.ItemState),
-		doneChans:  make(map[string]chan struct{}),
-		autoResume: make(map[string]map[string]bool),
-		onEvent:    onEvent,
+		db:               db,
+		resolve:          resolve,
+		cancels:          make(map[string]context.CancelFunc),
+		reasons:          make(map[string]store.ItemState),
+		doneChans:        make(map[string]chan struct{}),
+		autoResume:       make(map[string]map[string]bool),
+		s2sMaxConcurrent: DefaultS2SMaxConcurrent,
+		s2sInFlight:      make(map[string]int),
+		onEvent:          onEvent,
 	}
 	q.engine = NewEngine(db, resolve, onEvent)
 	return q
+}
+
+func clampS2SMaxConcurrent(limit int) int {
+	if limit <= 0 {
+		return DefaultS2SMaxConcurrent
+	}
+	if limit > MaxS2SMaxConcurrent {
+		return MaxS2SMaxConcurrent
+	}
+	return limit
+}
+
+// SetS2SMaxConcurrent configures the per-endpoint concurrency limit for S2S
+// direct transfers and wakes any waiting S2S tasks that can now proceed.
+func (q *Queue) SetS2SMaxConcurrent(limit int) {
+	q.mu.Lock()
+	q.s2sMaxConcurrent = clampS2SMaxConcurrent(limit)
+	q.dispatchS2SWaitersLocked()
+	q.mu.Unlock()
+}
+
+func (q *Queue) canGrantS2SLocked(epA, epB string) bool {
+	limit := clampS2SMaxConcurrent(q.s2sMaxConcurrent)
+	return q.s2sInFlight[epA] < limit && q.s2sInFlight[epB] < limit
+}
+
+func (q *Queue) claimS2SLocked(epA, epB string) {
+	q.s2sInFlight[epA]++
+	if epB != epA {
+		q.s2sInFlight[epB]++
+	}
+}
+
+func (q *Queue) releaseS2SLocked(epA, epB string) {
+	q.s2sInFlight[epA]--
+	if q.s2sInFlight[epA] <= 0 {
+		delete(q.s2sInFlight, epA)
+	}
+	if epB != epA {
+		q.s2sInFlight[epB]--
+		if q.s2sInFlight[epB] <= 0 {
+			delete(q.s2sInFlight, epB)
+		}
+	}
+}
+
+func (q *Queue) hasQueuedWaiterForLocked(epA, epB string) bool {
+	for _, w := range q.s2sWaiters {
+		if w.epA == epA || w.epA == epB || w.epB == epA || w.epB == epB {
+			return true
+		}
+	}
+	return false
+}
+
+func (q *Queue) dispatchS2SWaitersLocked() {
+	if len(q.s2sWaiters) == 0 {
+		return
+	}
+	kept := q.s2sWaiters[:0]
+	for _, w := range q.s2sWaiters {
+		if q.canGrantS2SLocked(w.epA, w.epB) {
+			q.claimS2SLocked(w.epA, w.epB)
+			w.granted = true
+			close(w.ch)
+			continue
+		}
+		kept = append(kept, w)
+	}
+	q.s2sWaiters = kept
+}
+
+func (q *Queue) makeS2SRelease(epA, epB string) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			q.mu.Lock()
+			q.releaseS2SLocked(epA, epB)
+			q.dispatchS2SWaitersLocked()
+			q.mu.Unlock()
+		})
+	}
+}
+
+// acquireS2SSlot waits in FIFO order until both endpoints are below the S2S
+// concurrency cap (or ctx is canceled). If the task must wait, onWait is called
+// before blocking so the UI can display the pending state.
+func (q *Queue) acquireS2SSlot(ctx context.Context, epA, epB string, onWait func()) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	q.mu.Lock()
+	if !q.hasQueuedWaiterForLocked(epA, epB) && q.canGrantS2SLocked(epA, epB) {
+		q.claimS2SLocked(epA, epB)
+		q.mu.Unlock()
+		return q.makeS2SRelease(epA, epB), nil
+	}
+	w := &s2sWaiter{epA: epA, epB: epB, ch: make(chan struct{})}
+	q.s2sWaiters = append(q.s2sWaiters, w)
+	q.mu.Unlock()
+
+	if onWait != nil {
+		onWait()
+	}
+
+	select {
+	case <-w.ch:
+		return q.makeS2SRelease(epA, epB), nil
+	case <-ctx.Done():
+		q.mu.Lock()
+		if w.granted {
+			q.releaseS2SLocked(epA, epB)
+			q.dispatchS2SWaitersLocked()
+			q.mu.Unlock()
+			return nil, ctx.Err()
+		}
+		for i, cur := range q.s2sWaiters {
+			if cur == w {
+				q.s2sWaiters = append(q.s2sWaiters[:i], q.s2sWaiters[i+1:]...)
+				break
+			}
+		}
+		q.mu.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
 func (q *Queue) IsRunning(taskID string) bool {
@@ -436,8 +575,9 @@ func (q *Queue) Engine() *Engine {
 }
 
 type ServerToServerPolicy struct {
-	Disabled bool  `json:"disabled"`
-	MinBytes int64 `json:"minBytes"`
+	Disabled      bool  `json:"disabled"`
+	MinBytes      int64 `json:"minBytes"`
+	MaxConcurrent int   `json:"maxConcurrent,omitempty"`
 }
 
 func (p ServerToServerPolicy) accepts(item store.TransferItem) bool {
@@ -607,6 +747,9 @@ func (q *Queue) Enqueue(ctx context.Context, req EnqueueRequest) (store.Transfer
 		TotalBytes:       totalBytes,
 	}
 
+	if req.ServerToServer.MaxConcurrent > 0 {
+		q.SetS2SMaxConcurrent(req.ServerToServer.MaxConcurrent)
+	}
 	if err := q.db.CreateTaskWithItems(task, items); err != nil {
 		return store.TransferTask{}, err
 	}
@@ -918,6 +1061,34 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 	if task.State.IsTerminal() {
 		return
 	}
+
+	// Gate concurrent S2S direct transfers per endpoint so excess tasks queue
+	// cleanly in StatePending instead of exhausting remote MaxSessions / MaxStartups
+	// and falling back to slower local relay.
+	releaseS2S := func() {}
+	if isServerToServer(task.RouteMode) {
+		rel, slotErr := q.acquireS2SSlot(ctx, task.SrcEndpoint, task.DstEndpoint, func() {
+			if task.State != store.StatePending || task.ErrorMsg != "" {
+				task.State = store.StatePending
+				task.ErrorMsg = ""
+				_ = q.db.UpdateTask(task)
+			}
+			q.emitTaskState(task)
+		})
+		if slotErr != nil {
+			if q.getStopReason(task.ID) == store.StateCanceled {
+				_ = q.markTaskCanceled(task)
+			} else {
+				task.State = store.StatePaused
+				_ = q.db.UpdateTask(task)
+				q.emitTaskState(task)
+			}
+			return
+		}
+		releaseS2S = rel
+		defer releaseS2S()
+	}
+
 	// Resolve both ends before negotiating a transport. An offline resume must
 	// leave the previous route and its partial files available for the next try.
 	for _, endpoint := range []string{task.SrcEndpoint, task.DstEndpoint} {
@@ -939,6 +1110,7 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 	task.State = store.StateTransferring
 	task.ErrorMsg = ""
 	_ = q.db.UpdateTask(task)
+	q.emitTaskState(task)
 
 	items, err := q.db.ListItemsByTask(taskID)
 	if err != nil {
@@ -1290,6 +1462,9 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 			if !it.IsDir && !isCommitPhase(it.State) && isServerToServer(it.RouteMode) {
 				if activeS2S == nil && isServerToServer(task.RouteMode) {
 					activeS2S = q.openServerToServer(ctx, &task)
+					if activeS2S == nil && ctx.Err() == nil {
+						releaseS2S()
+					}
 				}
 				if ctx.Err() == nil {
 					it.RouteMode = store.RouteRelay
@@ -1324,6 +1499,7 @@ func (q *Queue) runTask(ctx context.Context, taskID string) {
 			if activeS2S != nil && isServerToServer(it.RouteMode) && updated.RouteMode == store.RouteRelay {
 				_ = activeS2S.Close()
 				activeS2S = nil
+				releaseS2S()
 				task.RouteMode = store.RouteRelay
 				_ = q.db.UpdateTask(task)
 			} else if activeS2S != nil && isServerToServer(updated.RouteMode) && task.RouteMode != updated.RouteMode {

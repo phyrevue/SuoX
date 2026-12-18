@@ -1,10 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LOCALE_OPTIONS,
   detectLocale,
-  dictionaries,
+  fallbackDictionary,
+  getLoadedDictionary,
   isLocale,
+  loadDictionary,
   localeToHtmlLang,
+  type Dictionary,
   type I18nKey,
   type Locale,
 } from './dictionaries.ts';
@@ -20,49 +23,94 @@ interface I18nContextValue {
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
 }
 
+function format(dict: Dictionary, key: I18nKey, vars?: Record<string, string | number>): string {
+  let text = dict[key] ?? fallbackDictionary[key] ?? key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      text = text.replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return text;
+}
+
 const I18nContext = createContext<I18nContextValue>({
-  locale: 'zh',
+  locale: 'en',
   setLocale: () => {},
   toggleLocale: () => {},
-  t: (key) => dictionaries.zh[key],
+  t: (key, vars) => format(fallbackDictionary, key, vars),
 });
 
+/** The saved locale, or the best match for the browser language. */
+export function initialLocale(): Locale {
+  const saved = getStoredPref('locale');
+  if (isLocale(saved)) return saved;
+  return detectLocale(navigator.language);
+}
+
+/**
+ * Loads the initial locale's dictionary. Await it before the first render so
+ * the UI never flashes the English fallback; failures fall back to English.
+ */
+export function preloadInitialLocale(): Promise<void> {
+  return loadDictionary(initialLocale()).then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [locale, setLocaleState] = useState<Locale>(() => {
-    const saved = getStoredPref('locale');
-    if (isLocale(saved)) return saved;
-    return detectLocale(navigator.language);
+  // Locale and dictionary change together, only once the dictionary is loaded,
+  // so a locale switch never renders the new language half-translated.
+  const [state, setState] = useState<{ locale: Locale; dict: Dictionary }>(() => {
+    const locale = initialLocale();
+    return { locale, dict: getLoadedDictionary(locale) ?? fallbackDictionary };
   });
+  const latestRequest = useRef(0);
+  const localeRef = useRef(state.locale);
+  localeRef.current = state.locale;
+
+  const setLocale = useCallback((loc: Locale) => {
+    const request = ++latestRequest.current;
+    const ready = getLoadedDictionary(loc);
+    if (ready) {
+      setState({ locale: loc, dict: ready });
+      return;
+    }
+    loadDictionary(loc).then(
+      (dict) => {
+        if (latestRequest.current === request) setState({ locale: loc, dict });
+      },
+      () => {
+        // Keep the current language if a chunk fails to load.
+      },
+    );
+  }, []);
+
+  // If the initial dictionary was not preloaded, load it now.
+  useEffect(() => {
+    if (!getLoadedDictionary(state.locale)) setLocale(state.locale);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
-    setStoredPref('locale', locale);
-    document.documentElement.lang = localeToHtmlLang(locale);
-  }, [locale]);
+    setStoredPref('locale', state.locale);
+    document.documentElement.lang = localeToHtmlLang(state.locale);
+  }, [state.locale]);
 
-  const setLocale = useCallback((loc: Locale) => setLocaleState(loc), []);
-  const toggleLocale = useCallback(
-    () =>
-      setLocaleState((cur) => {
-        const idx = LOCALE_OPTIONS.findIndex((opt) => opt.code === cur);
-        return LOCALE_OPTIONS[(idx + 1) % LOCALE_OPTIONS.length].code;
-      }),
-    [],
-  );
+  const toggleLocale = useCallback(() => {
+    const idx = LOCALE_OPTIONS.findIndex((opt) => opt.code === localeRef.current);
+    setLocale(LOCALE_OPTIONS[(idx + 1) % LOCALE_OPTIONS.length].code);
+  }, [setLocale]);
 
   const t = useCallback(
-    (key: I18nKey, vars?: Record<string, string | number>): string => {
-      let text = dictionaries[locale][key] ?? dictionaries.en[key] ?? key;
-      if (vars) {
-        for (const [k, v] of Object.entries(vars)) {
-          text = text.replaceAll(`{${k}}`, String(v));
-        }
-      }
-      return text;
-    },
-    [locale],
+    (key: I18nKey, vars?: Record<string, string | number>) => format(state.dict, key, vars),
+    [state.dict],
   );
 
-  const value = useMemo(() => ({ locale, setLocale, toggleLocale, t }), [locale, setLocale, toggleLocale, t]);
+  const value = useMemo(
+    () => ({ locale: state.locale, setLocale, toggleLocale, t }),
+    [state.locale, setLocale, toggleLocale, t],
+  );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 };

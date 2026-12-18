@@ -51,6 +51,8 @@ export const de: Record<I18nKey, string> = {
   settingsSnapshotDownloadDesc: 'Erfasst beim Herunterladen entfernter Dateien die beim Öffnen vorhandenen Bytes und prüft sie per SHA-256.',
   settingsServerToServer: 'Direkte Server-zu-Server-Übertragung',
   settingsServerToServerMin: 'Dateigröße größer als (MiB)',
+  settingsServerToServerMaxConcurrent: 'Max. gleichzeitige Direktübertragungen pro Server',
+  settingsServerToServerMaxConcurrentDesc: 'Weitere Direktübertragungen werden automatisch eingereiht, damit entfernte SSH-Limits (MaxSessions / MaxStartups) keinen Rückfall auf lokales Relay auslösen.',
   settingsServerToServerDesc: '0 erlaubt alle Dateigrößen. Dateien bis zum Schwellenwert nutzen das lokale Relay. Direkte Übertragungen erfordern eine Server-Freigabe.',
   settingsFontSize: 'Listenschriftgröße',
   settingsFontReset: 'Zurücksetzen',
@@ -62,6 +64,8 @@ export const de: Record<I18nKey, string> = {
   settingsNoExtReset: 'Jedes Mal fragen',
   settingsVim: 'Vim-Navigation',
   settingsVimDesc: 'Listen mit j / k / h / l / G navigieren',
+  settingsReduceMotion: 'Animationen reduzieren',
+  settingsReduceMotionDesc: 'Schaltet Übergänge und Animationen der Oberfläche ab. Wird automatisch angewendet, wenn das System reduzierte Bewegung anfordert.',
 
   localTabTitle: 'Lokal',
   connectBtn: 'Verbinden',

@@ -127,14 +127,48 @@ func (d *passwordSSHDiagnostics) Write(p []byte) (int, error) {
 }
 
 type passwordS2SSession struct {
-	mode     store.RouteMode
-	client   *ssh.Client
-	master   *ssh.Session
-	input    io.WriteCloser
-	done     chan struct{}
-	dir      string
-	dialHost string
-	once     sync.Once
+	mode        store.RouteMode
+	client      *ssh.Client
+	ownedClient *ssh.Client
+	master      *ssh.Session
+	input       io.WriteCloser
+	done        chan struct{}
+	dir         string
+	dialHost    string
+	once        sync.Once
+}
+
+func openPasswordS2SWithPool(
+	ctx context.Context,
+	mode store.RouteMode,
+	pool *sshpool.Pool,
+	initiator, peer *sshpool.ManagedSession,
+	password, recentHost string,
+) (*passwordS2SSession, error) {
+	var owned *ssh.Client
+	effInitiator := initiator
+	if pool != nil && initiator != nil {
+		if dedicated, err := pool.DialDedicated(ctx, initiator.Site, ""); err == nil {
+			owned = dedicated
+			cloned := *initiator
+			cloned.Client = dedicated
+			effInitiator = &cloned
+		} else {
+			var hostKeyErr *sshpool.HostKeyError
+			if errors.As(err, &hostKeyErr) {
+				return nil, err
+			}
+		}
+	}
+	sess, err := openPasswordS2S(ctx, mode, effInitiator, peer, password, recentHost)
+	if err != nil {
+		if owned != nil {
+			_ = owned.Close()
+		}
+		return nil, err
+	}
+	sess.ownedClient = owned
+	return sess, nil
 }
 
 func openPasswordS2S(ctx context.Context, mode store.RouteMode, initiator, peer *sshpool.ManagedSession, password, recentHost string) (*passwordS2SSession, error) {
@@ -267,6 +301,9 @@ func (s *passwordS2SSession) Close() error {
 		case <-timer.C:
 		}
 		_ = s.master.Close()
+		if s.ownedClient != nil {
+			_ = s.ownedClient.Close()
+		}
 	})
 	return nil
 }
