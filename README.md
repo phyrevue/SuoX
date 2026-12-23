@@ -19,8 +19,8 @@ SuoX is a dual-pane SFTP/SSH desktop client. Each pane can open a local director
 Download the matching Linux tarball from [GitHub Releases](https://github.com/phyrevue/SuoX/releases). `linux-amd64` targets x86-64 and requires glibc 2.34+, GTK 3, and WebKitGTK 4.1 at runtime. Package names by distro are listed in the [Wails Linux dependencies guide](https://v2.wails.io/docs/guides/linux-distro-support/).
 
 ```sh
-tar -xzf SuoX-0.1.18-linux-amd64.tar.gz
-cd SuoX-0.1.18-linux-amd64
+tar -xzf SuoX-0.1.19-linux-amd64.tar.gz
+cd SuoX-0.1.19-linux-amd64
 ./suox
 ```
 
@@ -37,7 +37,7 @@ For in-app updates, release tags must be `vX.Y.Z` matching `productVersion` in `
 Direct S2S transfers require SSH command execution and `rsync` on both ends. Ephemeral-key and password-based S2S authorizations are disabled by default in Site Manager.
 
 - **Ephemeral key**: Enable **Allow as S2S ephemeral-key target** on the destination site to temporarily authorize a one-time command-restricted Ed25519 key.
-- **Password**: Save the password on the receiving site and select a trusted initiating site under **Initiating site for password-based direct transfers**. The initiator briefly receives the target account's password, so only authorize sites you trust.
+- **Password**: Save the password on the receiving site and select one or more trusted initiating sites under **Initiating sites for password-based direct transfers**. Each initiator briefly receives the target account's password, so only authorize sites you trust.
 
 Host keys are strictly verified. Ordinary `rsync` copies use rsync's built-in transfer verification, while move tasks enforce full SHA-256 verification before touching the source.
 

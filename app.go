@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -369,7 +370,7 @@ func (a *App) SaveSite(site store.Site, secret string) (store.Site, error) {
 	if a.s2sProvider != nil && !saved.AllowS2SEphemeralKey {
 		a.s2sProvider.RevokeSite(saved.ID)
 	}
-	if a.s2sProvider != nil && (previous.S2SPasswordInitiatorID != saved.S2SPasswordInitiatorID ||
+	if a.s2sProvider != nil && (!slices.Equal(previous.PasswordS2SInitiators(), saved.PasswordS2SInitiators()) ||
 		previous.Host != saved.Host || previous.Port != saved.Port || previous.Username != saved.Username ||
 		previous.AuthType != saved.AuthType || secret != "") {
 		a.s2sProvider.RevokePasswordSite(saved.ID)

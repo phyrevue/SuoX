@@ -19,8 +19,8 @@
 从 [GitHub Releases](https://github.com/phyrevue/SuoX/releases) 下载对应的 Linux 压缩包。`linux-amd64` 适用于 x86-64，运行时需要 glibc 2.34 或以上、GTK 3 和 WebKitGTK 4.1。库的包名可查询 [Wails 的 Linux 依赖说明](https://v2.wails.io/docs/guides/linux-distro-support/)。
 
 ```sh
-tar -xzf SuoX-0.1.18-linux-amd64.tar.gz
-cd SuoX-0.1.18-linux-amd64
+tar -xzf SuoX-0.1.19-linux-amd64.tar.gz
+cd SuoX-0.1.19-linux-amd64
 ./suox
 ```
 
@@ -37,7 +37,7 @@ SuoX 将配置与传输记录存储在 `${XDG_CONFIG_HOME:-$HOME/.config}/suox`�
 跨服直传需要两端提供可用的 SSH 命令执行环境和 `rsync`。在站点管理器中，默认关闭临时公钥和密码直传授权。
 
 - 临时公钥方式通过「允许作为跨服直传临时公钥目标」授权该站点接收一次性公钥。
-- 密码方式需要在接收 SSH 登录的站点保存密码，并在该站点的「密码跨服直传的发起站点」中选择获准发起连接的站点。发起端会短暂收到目标站点的密码，因此只应选择受信任的站点。
+- 密码方式需要在接收 SSH 登录的站点保存密码，并在该站点的「密码跨服直传的发起站点」中选择一个或多个获准发起连接的站点。发起端会短暂收到目标站点的密码，因此只应选择受信任的站点。
 
 直传会严格验证 SSH 主机密钥。`rsync` 直传的普通复制使用 `rsync` 自带的传输校验，移动任务保留全量 SHA-256 校验后再处理源文件。
 

@@ -30,6 +30,11 @@ import {
   defaultArchiveBaseName,
   parseArchiveName,
 } from '../src/utils/archive.ts';
+import {
+  isTaskRunning,
+  pruneTransferSpeeds,
+  sumActiveTransferSpeed,
+} from '../src/utils/transferStats.ts';
 
 test('late directory success or error cannot displace newer navigation', async () => {
   const requests = createLatestRequests();
@@ -331,4 +336,36 @@ test('archive filename parsing, default naming, and format extension switching',
   assert.equal(applyArchiveExtension('Si64.tar.gz', 'zip'), 'Si64.zip');
   assert.equal(applyArchiveExtension('Si64.zip', 'tar.zst'), 'Si64.tar.zst');
   assert.equal(applyArchiveExtension('   ', 'tar'), '');
+});
+
+test('transfer speed aggregation sums only actively running tasks and prunes stale entries', () => {
+  const tasks = [
+    { id: 't1', state: 'transferring', running: true },
+    { id: 't2', state: 'transferring', running: true },
+    { id: 't3', state: 'pending', running: true },
+    { id: 't4', state: 'paused', running: false },
+    { id: 't5', state: 'done', running: false },
+    { id: 't6', state: 'transferring', running: false },
+    { id: 't7', state: 'done', running: true },
+  ];
+  const speeds = {
+    t1: 4_100_000,
+    t2: 2_900_000,
+    t3: 0,
+    t4: 5_000_000,
+    t5: 3_000_000,
+    t6: 1_500_000,
+    t7: 2_000_000,
+    orphan: 9_000_000,
+  };
+
+  assert.equal(isTaskRunning(tasks[0]), true);
+  assert.equal(isTaskRunning(tasks[3]), false);
+  assert.equal(isTaskRunning(tasks[5]), false);
+  assert.equal(isTaskRunning(tasks[6]), false);
+  assert.equal(sumActiveTransferSpeed(tasks, speeds), 7_000_000);
+
+  const pruned = pruneTransferSpeeds(tasks, speeds);
+  assert.deepEqual(pruned, { t1: 4_100_000, t2: 2_900_000 });
+  assert.equal(pruneTransferSpeeds(tasks, pruned), pruned);
 });

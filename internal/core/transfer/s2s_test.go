@@ -76,6 +76,9 @@ func TestBuildRsyncCommandNoAppendVerifyAndStagingPath(t *testing.T) {
 	if strings.Contains(cmd, "--append-verify") {
 		t.Fatalf("rsync command must NOT contain --append-verify (conflicts with --partial-dir): %s", cmd)
 	}
+	if !strings.Contains(cmd, "rsync -a -L -s") {
+		t.Fatalf("rsync must follow source symlinks so their target content is staged: %s", cmd)
+	}
 	if !strings.Contains(cmd, "--partial --partial-dir='.tuu-partial.item1'") {
 		t.Fatalf("missing exclusive --partial-dir: %s", cmd)
 	}

@@ -3,6 +3,7 @@ import { api } from '../api/bridge';
 import { STOPPED_STATES } from '../constants/states';
 import type { ProgressEvent, TransferTask } from '../types/models';
 import { createLatestRequests } from '../utils/latestRequest';
+import { pruneTransferSpeeds } from '../utils/transferStats';
 
 // Transfer progress arrives per item several times per second. Keeping it in a
 // module store (instead of App state) lets the file panes stay untouched while
@@ -63,6 +64,7 @@ export const transferStore = {
 
   setTasks(next: TransferTask[]) {
     tasks = next;
+    speeds = pruneTransferSpeeds(next, speeds);
     notify();
   },
 

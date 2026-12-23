@@ -12,6 +12,7 @@ export interface Site {
   defaultRemoteDir: string;
   allowS2SEphemeralKey: boolean;
   s2sPasswordInitiatorId?: string;
+  s2sPasswordInitiatorIds?: string[];
   conservativeMove: boolean;
   sftpCopyFullHash: boolean;
   createdAt?: number;

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS sites (
 	conservative_move INTEGER NOT NULL DEFAULT 0,
 	sftp_copy_full_hash INTEGER NOT NULL DEFAULT 0,
 	s2s_password_initiator_id TEXT NOT NULL DEFAULT '',
+	s2s_password_initiator_ids TEXT NOT NULL DEFAULT '[]',
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
@@ -193,6 +195,56 @@ PRAGMA user_version = 3;
 		}
 		if _, err := d.sql.Exec(`PRAGMA user_version = 5;`); err != nil {
 			return fmt.Errorf("set sqlite user_version: %w", err)
+		}
+	}
+	if version < 6 {
+		tx, err := d.sql.Begin()
+		if err != nil {
+			return fmt.Errorf("begin password S2S initiator migration: %w", err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(`ALTER TABLE sites ADD COLUMN s2s_password_initiator_ids TEXT NOT NULL DEFAULT '[]';`); err != nil {
+			if !strings.Contains(err.Error(), "duplicate column name") {
+				return fmt.Errorf("migrate sites.s2s_password_initiator_ids: %w", err)
+			}
+		}
+		rows, err := tx.Query(`SELECT id, s2s_password_initiator_id FROM sites WHERE s2s_password_initiator_id <> ''`)
+		if err != nil {
+			return fmt.Errorf("read legacy password S2S initiators: %w", err)
+		}
+		type legacyInitiator struct {
+			id, initiator string
+		}
+		var legacy []legacyInitiator
+		for rows.Next() {
+			var item legacyInitiator
+			if err := rows.Scan(&item.id, &item.initiator); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan legacy password S2S initiator: %w", err)
+			}
+			legacy = append(legacy, item)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read legacy password S2S initiators: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close legacy password S2S initiators: %w", err)
+		}
+		for _, item := range legacy {
+			encoded, err := json.Marshal([]string{item.initiator})
+			if err != nil {
+				return fmt.Errorf("encode legacy password S2S initiator: %w", err)
+			}
+			if _, err := tx.Exec(`UPDATE sites SET s2s_password_initiator_ids = ? WHERE id = ? AND s2s_password_initiator_ids = '[]'`, string(encoded), item.id); err != nil {
+				return fmt.Errorf("write migrated password S2S initiator: %w", err)
+			}
+		}
+		if _, err := tx.Exec(`PRAGMA user_version = 6;`); err != nil {
+			return fmt.Errorf("set sqlite user_version: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit password S2S initiator migration: %w", err)
 		}
 	}
 	return nil

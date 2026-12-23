@@ -173,8 +173,12 @@ func BuildRsyncCommand(spec RsyncCommandSpec) string {
 	if spec.VerifyWithRsync {
 		verifyFlags = " --ignore-times"
 	}
+	// Stat intentionally follows source symlinks so the transfer metadata and
+	// integrity checks describe the file content users see in the pane.  Make
+	// rsync follow the same symlink instead of copying a relative link whose
+	// target would be resolved from the destination staging directory.
 	return fmt.Sprintf(
-		`echo "$$"; %sexport LC_ALL=C; exec rsync -a -s%s --partial --partial-dir=%s --info=progress2 -e %s -- %s %s`,
+		`echo "$$"; %sexport LC_ALL=C; exec rsync -a -L -s%s --partial --partial-dir=%s --info=progress2 -e %s -- %s %s`,
 		preflight,
 		verifyFlags,
 		vfs.ShellQuote(spec.PartialDirName),

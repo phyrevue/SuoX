@@ -93,3 +93,44 @@ func TestPasswordS2SConsentFollowsTheSavedSSHIdentities(t *testing.T) {
 		t.Fatal("the credential owner was accepted as its own initiator")
 	}
 }
+
+func TestPasswordS2SConsentSupportsMultipleInitiators(t *testing.T) {
+	db := openTestDB(t)
+	first, err := db.UpsertSite(Site{ID: "first", Host: "first.example", Username: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := db.UpsertSite(Site{ID: "second", Host: "second.example", Username: "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := db.UpsertSite(Site{
+		ID:                      "peer",
+		Host:                    "peer.example",
+		Username:                "peer",
+		S2SPasswordInitiatorIDs: []string{first.ID, second.ID, first.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := peer.PasswordS2SInitiators(); len(got) != 2 || got[0] != first.ID || got[1] != second.ID {
+		t.Fatalf("unexpected saved initiators: %v", got)
+	}
+	loaded, err := db.GetSite(peer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.PasswordS2SInitiators(); len(got) != 2 || got[0] != first.ID || got[1] != second.ID {
+		t.Fatalf("unexpected loaded initiators: %v", got)
+	}
+	if err := db.DeleteSite(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = db.GetSite(peer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.PasswordS2SInitiators(); len(got) != 1 || got[0] != second.ID {
+		t.Fatalf("deleted initiator was not removed: %v", got)
+	}
+}

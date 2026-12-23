@@ -57,8 +57,10 @@ func (p *PoolS2SProvider) authorizedSession(endpoint string) (*sshpool.ManagedSe
 		current.Port == session.Site.Port && current.Username == session.Site.Username
 	snapshot.Site.AllowS2SEphemeralKey = sameIdentity && current.AllowS2SEphemeralKey
 	snapshot.Site.S2SPasswordInitiatorID = ""
+	snapshot.Site.S2SPasswordInitiatorIDs = nil
 	if sameIdentity && current.AuthType == session.Site.AuthType {
 		snapshot.Site.S2SPasswordInitiatorID = current.S2SPasswordInitiatorID
+		snapshot.Site.S2SPasswordInitiatorIDs = append([]string(nil), current.S2SPasswordInitiatorIDs...)
 	}
 	if !sameIdentity {
 		return nil, false
@@ -219,8 +221,20 @@ func (p *PoolS2SProvider) passwordHintLocked(initiator, peer *sshpool.ManagedSes
 }
 
 func permitsPasswordS2S(initiator, peer store.Site) bool {
-	return initiator.ID != "" && initiator.ID != peer.ID && peer.S2SPasswordInitiatorID == initiator.ID &&
-		peer.AuthType == store.AuthPassword
+	if initiator.ID == "" || initiator.ID == peer.ID || peer.AuthType != store.AuthPassword ||
+		!containsString(peer.PasswordS2SInitiators(), initiator.ID) {
+		return false
+	}
+	return true
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *PoolS2SProvider) openPassword(ctx context.Context, kind store.TaskKind, mode store.RouteMode, srcEndpoint, dstEndpoint string) (S2STransport, error) {

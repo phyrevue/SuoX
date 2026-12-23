@@ -37,6 +37,7 @@ const emptySite = (): Site => ({
   defaultRemoteDir: '',
   allowS2SEphemeralKey: false,
   s2sPasswordInitiatorId: '',
+  s2sPasswordInitiatorIds: [],
   conservativeMove: false,
   sftpCopyFullHash: false,
 });
@@ -64,8 +65,12 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
   const [deleting, setDeleting] = useState(false);
   const isPasswordPeer = editing.authType === 'password';
   const passwordInitiators = sites.filter((site) => site.id && site.id !== editing.id);
-  const passwordInitiatorId = passwordInitiators.some((site) => site.id === editing.s2sPasswordInitiatorId)
-    ? editing.s2sPasswordInitiatorId : '';
+  const configuredPasswordInitiatorIds = editing.s2sPasswordInitiatorIds?.length
+    ? editing.s2sPasswordInitiatorIds
+    : editing.s2sPasswordInitiatorId ? [editing.s2sPasswordInitiatorId] : [];
+  const passwordInitiatorIds = passwordInitiators
+    .filter((site) => configuredPasswordInitiatorIds.includes(site.id))
+    .map((site) => site.id);
 
   const selectSite = (site: Site) => {
     setEditing(site);
@@ -98,7 +103,11 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
     setSaving(true);
     setNotice(null);
     try {
-      const saved = await onSaveSite({ ...editing, s2sPasswordInitiatorId: isPasswordPeer ? passwordInitiatorId : '' }, secret);
+      const saved = await onSaveSite({
+        ...editing,
+        s2sPasswordInitiatorId: isPasswordPeer ? passwordInitiatorIds[0] ?? '' : '',
+        s2sPasswordInitiatorIds: isPasswordPeer ? passwordInitiatorIds : [],
+      }, secret);
       setEditing((current) => current.id === editing.id ? saved : current);
       setSecret('');
       setShowSecret(false);
@@ -377,24 +386,46 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                 </label>
 
                 {isPasswordPeer && (
-                  <label className="block p-1.5 -mx-1.5 space-y-1">
+                  <div className="block p-1.5 -mx-1.5 space-y-1">
                     <span className="block text-xs leading-4 text-[var(--text-primary)]">{t('smPasswordDirect')}</span>
-                    <select
-                      className={fieldInputCls}
-                      value={passwordInitiatorId}
-                      onChange={(e) => setEditing({ ...editing, s2sPasswordInitiatorId: e.target.value })}
-                    >
-                      <option value="">{t('smPasswordDirectDisabled')}</option>
-                      {passwordInitiators.map((site) => (
-                        <option key={site.id} value={site.id}>
-                          {site.name} ({site.username} · {site.host}:{site.port})
-                        </option>
-                      ))}
-                    </select>
+                    <div className="max-h-32 overflow-y-auto rounded-md border border-[var(--border-strong)] bg-[var(--bg-input)]">
+                      {passwordInitiators.length === 0 ? (
+                        <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
+                          {t('smPasswordDirectDisabled')}
+                        </div>
+                      ) : passwordInitiators.map((site) => {
+                        const checked = passwordInitiatorIds.includes(site.id);
+                        return (
+                          <label
+                            key={site.id}
+                            className="flex items-start gap-2 px-2.5 py-1.5 cursor-pointer hover:bg-[var(--bg-hover)]/60"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const next = checked
+                                  ? passwordInitiatorIds.filter((id) => id !== site.id)
+                                  : [...passwordInitiatorIds, site.id];
+                                setEditing({
+                                  ...editing,
+                                  s2sPasswordInitiatorId: next[0] ?? '',
+                                  s2sPasswordInitiatorIds: next,
+                                });
+                              }}
+                              className="mt-0.5 h-3.5 w-3.5 rounded accent-blue-600 cursor-pointer"
+                            />
+                            <span className="min-w-0 text-[11px] leading-4 text-[var(--text-primary)]">
+                              {site.name} ({site.username} · {site.host}:{site.port})
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
                     <span className="block text-[11px] leading-relaxed text-[var(--text-muted)]">
                       {t('smPasswordDirectDesc')}
                     </span>
-                  </label>
+                  </div>
                 )}
 
                 <label className="flex items-start gap-2.5 p-1.5 -mx-1.5 rounded-md hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer">

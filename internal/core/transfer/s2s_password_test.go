@@ -52,6 +52,11 @@ func TestPasswordS2SRouteRequiresAnAuthorizedSavedPair(t *testing.T) {
 	if got := passwordRoute(store.TaskCopy, src, dst); got != store.RouteS2SPush {
 		t.Fatalf("upload route=%s, want push", got)
 	}
+	dst.Site.S2SPasswordInitiatorID = ""
+	dst.Site.S2SPasswordInitiatorIDs = []string{src.Site.ID, "second"}
+	if got := passwordRoute(store.TaskCopy, src, dst); got != store.RouteS2SPush {
+		t.Fatalf("multi-authorized upload route=%s, want push", got)
+	}
 	if got := passwordRoute(store.TaskCopy, dst, src); got != store.RouteS2SPull {
 		t.Fatalf("download route=%s, want pull from the same initiator", got)
 	}
