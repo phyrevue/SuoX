@@ -421,4 +421,13 @@ export const zhTW: Record<I18nKey, string> = {
   agentApprovalDeny: '拒絕',
   agentApprovalSession: '本次工作階段允許',
   agentApprovalOnce: '僅本次允許',
+  agentApprovalQueue: '待審批 {current} / {total}',
+  agentApprovalPrev: '上一條審批',
+  agentApprovalNext: '下一條審批',
+  agentAuditTitle: '操作稽核日誌',
+  agentAuditDesc: '記錄最近由外部 Agent 發起的工具呼叫、策略判定與執行結果。',
+  agentAuditRefresh: '重新整理',
+  agentAuditLoading: '正在載入稽核記錄…',
+  agentAuditEmpty: '尚無 Agent 稽核記錄',
+  agentAuditLoadMore: '載入更多',
 };

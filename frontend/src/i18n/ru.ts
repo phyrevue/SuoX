@@ -421,4 +421,13 @@ export const ru: Record<I18nKey, string> = {
   agentApprovalDeny: 'Отклонить',
   agentApprovalSession: 'Разрешить на сеанс',
   agentApprovalOnce: 'Разрешить один раз',
+  agentApprovalQueue: '{current} / {total}',
+  agentApprovalPrev: 'Предыдущий запрос',
+  agentApprovalNext: 'Следующий запрос',
+  agentAuditTitle: 'Журнал аудита',
+  agentAuditDesc: 'Последние вызовы инструментов, решения политики и результаты подключённых агентов.',
+  agentAuditRefresh: 'Обновить',
+  agentAuditLoading: 'Загрузка журнала аудита…',
+  agentAuditEmpty: 'Записей аудита пока нет',
+  agentAuditLoadMore: 'Загрузить ещё',
 };

@@ -28,14 +28,19 @@ import { applyLiveViewChunk } from '../src/utils/liveViewText.ts';
 import {
   extractFrontmatter,
   flushPendingSnapshot,
+  isContainedRelativeAssetPath,
   isMarkdownFileName,
+  isRelativeAssetUrl,
   receiveLiveSnapshot,
   resolveRelativeDocumentPath,
   sanitizeMarkdownUrl,
 } from '../src/utils/liveViewMarkdown.ts';
 import {
   WorkspaceCommandDeduper,
+  WorkspaceSnapshotPusher,
+  applyWorkspaceCommand,
   buildWorkspaceSnapshot,
+  redactAuditSummary,
 } from '../src/state/workspaceStore.ts';
 import {
   applyArchiveExtension,
@@ -403,6 +408,16 @@ test('markdown live view sanitizes URLs, parses frontmatter, and protects active
   assert.equal(resolveRelativeDocumentPath('/data/exp/run_1/report.md', '../summary.md#top'), '/data/exp/summary.md');
   assert.equal(resolveRelativeDocumentPath('/data/exp/run_1/report.md', 'https://example.com'), null);
 
+  // Relative asset containment blocks parent directory traversal (P1 #13 defense-in-depth).
+  assert.equal(isContainedRelativeAssetPath('./plots/loss.png'), true);
+  assert.equal(isContainedRelativeAssetPath('sub/../plots/loss.png'), true);
+  assert.equal(isContainedRelativeAssetPath('../outside.png'), false);
+  assert.equal(isContainedRelativeAssetPath('plots/../../outside.png'), false);
+  assert.equal(isContainedRelativeAssetPath('%2e%2e/outside.png'), false);
+  assert.equal(isContainedRelativeAssetPath('/etc/passwd'), false);
+  assert.equal(isRelativeAssetUrl('../../outside.png'), false);
+  assert.equal(isRelativeAssetUrl('./plots/fig.png'), true);
+
   // Frontmatter extraction.
   const fm = extractFrontmatter('---\ntitle: "Run 042"\nauthor: SuoX\n---\n\n# Heading\nBody');
   assert.deepEqual(fm.entries, [
@@ -458,6 +473,133 @@ test('workspace store builds snapshots and deduplicates repeated command IDs', (
 
   const deduper = new WorkspaceCommandDeduper();
   assert.equal(deduper.has('cmd-1'), false);
-  deduper.mark('cmd-1');
+  const firstAck = { commandId: 'cmd-1', ok: true, revision: 7, snapshot: snap };
+  deduper.record('cmd-1', firstAck);
   assert.equal(deduper.has('cmd-1'), true);
+  assert.deepEqual(deduper.get('cmd-1'), firstAck);
+});
+
+test('workspace command reducer preserves rapid sequential mutations before render and handles retries', () => {
+  let tabSeq = 1;
+  const mkTab = (path, id) => ({
+    id: id ?? `t-${++tabSeq}`,
+    title: 'Local',
+    endpointId: 'local',
+    path,
+    history: [path],
+    historyIndex: 0,
+    entries: [],
+    loading: false,
+    showHidden: false,
+    filter: '',
+    sortBy: 'name',
+    sortAsc: true,
+    selectedPaths: [],
+    focusedIndex: -1,
+  });
+
+  let state = {
+    revision: 1,
+    activeSide: 'left',
+    leftActiveId: 'l1',
+    rightActiveId: 'r1',
+    leftTabs: [mkTab('/work', 'l1')],
+    rightTabs: [mkTab('/work', 'r1')],
+    liveView: null,
+  };
+  const helpers = {
+    sites: [],
+    homeDir: '/work',
+    localTitle: 'Local',
+    makeLocalTab: (p) => mkTab(p),
+  };
+  const deduper = new WorkspaceCommandDeduper();
+
+  // Back-to-back open_tab #1 and open_tab #2 without any React commit between them.
+  const r1 = applyWorkspaceCommand(state, { commandId: 'c1', action: 'open_tab', side: 'left', path: '/a' }, helpers);
+  assert.equal(r1.ack.ok, true);
+  state = r1.nextState;
+  deduper.record('c1', r1.ack);
+
+  const r2 = applyWorkspaceCommand(state, { commandId: 'c2', action: 'open_tab', side: 'left', path: '/b' }, helpers);
+  assert.equal(r2.ack.ok, true);
+  state = r2.nextState;
+  deduper.record('c2', r2.ack);
+
+  // Both tabs exist on left pane (initial l1 + /a + /b = 3 tabs).
+  assert.equal(state.leftTabs.length, 3);
+  assert.deepEqual(state.leftTabs.map((t) => t.path), ['/work', '/a', '/b']);
+
+  // Immediate navigate_pane + select_paths on the newly created active tab.
+  const r3 = applyWorkspaceCommand(
+    state,
+    { commandId: 'c3', action: 'navigate_pane', side: 'left', path: '/b/sub' },
+    helpers,
+  );
+  assert.equal(r3.ack.ok, true);
+  state = r3.nextState;
+
+  const r4 = applyWorkspaceCommand(
+    state,
+    { commandId: 'c4', action: 'select_paths', side: 'left', paths: ['/b/sub/report.md'] },
+    helpers,
+  );
+  assert.equal(r4.ack.ok, true);
+  state = r4.nextState;
+  assert.equal(state.leftTabs[2].path, '/b/sub');
+  assert.deepEqual(state.leftTabs[2].selectedPaths, ['/b/sub/report.md']);
+
+  // Stale baseRevision fails with conflict without mutating state.
+  const stale = applyWorkspaceCommand(
+    state,
+    { commandId: 'c5', action: 'focus_pane', side: 'right', baseRevision: 2 },
+    helpers,
+  );
+  assert.equal(stale.ack.ok, false);
+  assert.equal(stale.ack.errorCode, 'conflict');
+  assert.equal(stale.nextState, state);
+
+  // Deduper returns original recorded ACK for duplicate c1 delivery.
+  assert.equal(deduper.get('c1')?.revision, r1.ack.revision);
+  assert.equal(deduper.get('c1')?.snapshot?.leftTabs.length, 2);
+});
+
+test('workspace snapshot pusher serializes delayed updates monotonically and audit redaction scrubs tokens', async () => {
+  const delivered = [];
+  const resolvers = [];
+  const pusher = new WorkspaceSnapshotPusher((snap) => {
+    delivered.push(snap.revision);
+    return new Promise((resolve) => {
+      resolvers.push(resolve);
+    });
+  });
+
+  const mkSnap = (rev) => ({
+    revision: rev,
+    activeSide: 'left',
+    leftActiveId: 'l1',
+    rightActiveId: 'r1',
+    leftTabs: [],
+    rightTabs: [],
+  });
+
+  pusher.enqueue(mkSnap(10));
+  pusher.enqueue(mkSnap(11)); // queued while 10 in flight
+  pusher.enqueue(mkSnap(12)); // coalesces 11 while 10 in flight
+  pusher.enqueue(mkSnap(9));  // stale revision discarded
+
+  assert.deepEqual(delivered, [10]);
+  resolvers.shift()();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(delivered, [10, 12]);
+  resolvers.shift()();
+  await pusher.flushIdle();
+  assert.deepEqual(delivered, [10, 12]);
+
+  assert.equal(
+    redactAuditSummary('/tmp/run?token=supersecretvalue123&mode=1', 120),
+    '/tmp/run?token=[REDACTED]&mode=1',
+  );
+  assert.equal(redactAuditSummary('a'.repeat(20), 10).length, 10);
 });

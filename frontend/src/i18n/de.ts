@@ -421,4 +421,13 @@ export const de: Record<I18nKey, string> = {
   agentApprovalDeny: 'Ablehnen',
   agentApprovalSession: 'Für Sitzung erlauben',
   agentApprovalOnce: 'Einmal erlauben',
+  agentApprovalQueue: '{current} / {total}',
+  agentApprovalPrev: 'Vorherige Anfrage',
+  agentApprovalNext: 'Nächste Anfrage',
+  agentAuditTitle: 'Audit-Protokoll',
+  agentAuditDesc: 'Letzte Werkzeugaufrufe, Richtlinienentscheidungen und Ergebnisse verbundener Agents.',
+  agentAuditRefresh: 'Aktualisieren',
+  agentAuditLoading: 'Audit-Protokoll wird geladen…',
+  agentAuditEmpty: 'Noch keine Agent-Audit-Einträge',
+  agentAuditLoadMore: 'Mehr laden',
 };

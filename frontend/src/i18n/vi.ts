@@ -421,4 +421,13 @@ export const vi: Record<I18nKey, string> = {
   agentApprovalDeny: 'Từ chối',
   agentApprovalSession: 'Cho phép phiên này',
   agentApprovalOnce: 'Cho phép một lần',
+  agentApprovalQueue: '{current} / {total}',
+  agentApprovalPrev: 'Yêu cầu trước',
+  agentApprovalNext: 'Yêu cầu tiếp',
+  agentAuditTitle: 'Nhật ký kiểm tra',
+  agentAuditDesc: 'Các lệnh gọi công cụ gần đây, quyết định chính sách và kết quả thực thi từ Agent.',
+  agentAuditRefresh: 'Làm mới',
+  agentAuditLoading: 'Đang tải nhật ký kiểm tra…',
+  agentAuditEmpty: 'Chưa có bản ghi kiểm tra nào',
+  agentAuditLoadMore: 'Tải thêm',
 };

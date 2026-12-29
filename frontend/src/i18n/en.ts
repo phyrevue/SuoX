@@ -421,4 +421,13 @@ export const en: Record<I18nKey, string> = {
   agentApprovalDeny: 'Deny',
   agentApprovalSession: 'Allow this session',
   agentApprovalOnce: 'Allow once',
+  agentApprovalQueue: '{current} / {total}',
+  agentApprovalPrev: 'Previous approval request',
+  agentApprovalNext: 'Next approval request',
+  agentAuditTitle: 'Audit Log',
+  agentAuditDesc: 'Recent tool calls, policy decisions, and execution outcomes from connected agents.',
+  agentAuditRefresh: 'Refresh',
+  agentAuditLoading: 'Loading audit log…',
+  agentAuditEmpty: 'No agent audit entries yet',
+  agentAuditLoadMore: 'Load more',
 };

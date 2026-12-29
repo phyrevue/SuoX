@@ -27,7 +27,9 @@ import {
   Wind,
 } from 'lucide-react';
 import { api } from '../api/bridge';
+import { redactAuditSummary } from '../state/workspaceStore';
 import type {
+  AgentAuditEntry,
   AgentPathRule,
   AgentSettings,
   AgentTier,
@@ -215,6 +217,18 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   const [mcpSnippet, setMcpSnippet] = useState('');
   const [copiedMcp, setCopiedMcp] = useState(false);
   const [agentNotice, setAgentNotice] = useState('');
+  const [auditEntries, setAuditEntries] = useState<AgentAuditEntry[]>([]);
+  const [auditLimit, setAuditLimit] = useState(20);
+  const [auditLoading, setAuditLoading] = useState(false);
+
+  const loadAuditLog = (limit: number) => {
+    setAuditLoading(true);
+    void api
+      .listAgentAudit(limit)
+      .then((rows) => setAuditEntries(rows ?? []))
+      .catch(() => {})
+      .finally(() => setAuditLoading(false));
+  };
 
   useEffect(() => {
     if (!open || activeTab !== 'agent') return;
@@ -222,7 +236,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
     void api.getAgentSettings().then(setAgentSettings).catch(() => {});
     void api.listAgentPathRules('').then(setPathRules).catch(() => {});
     void api.getMCPConfigSnippet().then(setMcpSnippet).catch(() => {});
-  }, [open, activeTab]);
+    loadAuditLog(auditLimit);
+  }, [open, activeTab, auditLimit]);
 
   const updateAgentSettings = async (next: AgentSettings) => {
     setAgentNotice('');
@@ -1041,6 +1056,117 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                         <OctagonX className="w-3.5 h-3.5" />
                         <span>{t('agentKillBtn')}</span>
                       </button>
+                    </div>
+                  </div>
+
+                  {/* Audit Log */}
+                  <div className="inset-group">
+                    <div className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                            {t('agentAuditTitle')}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                            {t('agentAuditDesc')}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => loadAuditLog(auditLimit)}
+                          disabled={auditLoading}
+                          className="h-6 px-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${auditLoading ? 'animate-spin' : ''}`} />
+                          <span>{t('agentAuditRefresh')}</span>
+                        </button>
+                      </div>
+
+                      {auditLoading && auditEntries.length === 0 ? (
+                        <div className="px-3 py-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-muted)]">
+                          {t('agentAuditLoading')}
+                        </div>
+                      ) : auditEntries.length === 0 ? (
+                        <div className="px-3 py-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-muted)]">
+                          {t('agentAuditEmpty')}
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] divide-y divide-[var(--border-subtle)] max-h-56 overflow-y-auto">
+                          {auditEntries.map((row) => {
+                            const ts = new Date(row.ts * 1000);
+                            const timeLabel = Number.isNaN(ts.getTime())
+                              ? ''
+                              : ts.toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  second: '2-digit',
+                                });
+                            const isErr = row.outcome !== 'ok';
+                            const policyTone =
+                              row.policyResult === 'deny'
+                                ? 'text-[var(--status-danger)]'
+                                : row.policyResult === 'require_approval'
+                                  ? 'text-[var(--status-warn)]'
+                                  : 'text-[var(--status-ok)]';
+                            return (
+                              <div key={row.id} className="px-2.5 py-2 space-y-1 text-[11px]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 min-w-0 font-mono">
+                                    <span className="text-[10px] tabular-nums text-[var(--text-muted)] shrink-0">
+                                      {timeLabel}
+                                    </span>
+                                    <span className="text-[var(--text-primary)] font-medium truncate">
+                                      {row.toolName}
+                                    </span>
+                                    <span className="text-[10px] text-[var(--text-muted)] truncate">
+                                      {row.clientName}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                                    <span className={policyTone}>{row.policyResult}</span>
+                                    <span
+                                      className={`px-1 rounded bg-[var(--bg-elevated)] ${
+                                        isErr
+                                          ? 'text-[var(--status-danger)]'
+                                          : 'text-[var(--text-secondary)]'
+                                      }`}
+                                    >
+                                      {isErr ? row.errorCode || row.outcome : 'ok'}
+                                    </span>
+                                    <span className="tabular-nums text-[var(--text-muted)]">
+                                      {row.durationMs}ms
+                                    </span>
+                                  </div>
+                                </div>
+                                {(row.endpointId || row.pathSummary || row.approvalId) && (
+                                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
+                                    <span className="truncate">
+                                      {[row.endpointId, redactAuditSummary(row.pathSummary, 96)]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </span>
+                                    {row.approvalId && (
+                                      <span className="shrink-0 opacity-75">
+                                        #{row.approvalId.slice(0, 8)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {auditEntries.length >= auditLimit && auditLimit < 200 && (
+                        <button
+                          type="button"
+                          onClick={() => setAuditLimit((prev) => Math.min(200, prev + 30))}
+                          className="w-full h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)]"
+                        >
+                          {t('agentAuditLoadMore')}
+                        </button>
+                      )}
                     </div>
                   </div>
 

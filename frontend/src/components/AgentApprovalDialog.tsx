@@ -1,35 +1,57 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ShieldAlert, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { AgentApprovalPrompt } from '../types/models';
 import { useModalA11y } from '../utils/useModalA11y';
 import { useI18n } from '../i18n';
 
 interface AgentApprovalDialogProps {
-  prompt: AgentApprovalPrompt;
+  prompts: AgentApprovalPrompt[];
   onResolve: (approvalId: string, decision: 'approve_once' | 'approve_session' | 'deny') => void;
 }
 
-export const AgentApprovalDialog: React.FC<AgentApprovalDialogProps> = ({ prompt, onResolve }) => {
+export const AgentApprovalDialog: React.FC<AgentApprovalDialogProps> = ({ prompts, onResolve }) => {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
-  const [remainingSec, setRemainingSec] = useState(() =>
-    Math.max(0, Math.round(prompt.deadlineUnix - Date.now() / 1000)),
-  );
+  const [selectedId, setSelectedId] = useState<string>(() => prompts[0]?.id ?? '');
 
-  useModalA11y(containerRef, () => onResolve(prompt.id, 'deny'));
+  const currentIdx = useMemo(() => {
+    if (prompts.length === 0) return -1;
+    const idx = prompts.findIndex((p) => p.id === selectedId);
+    return idx >= 0 ? idx : 0;
+  }, [prompts, selectedId]);
+
+  const prompt = currentIdx >= 0 ? prompts[currentIdx] : undefined;
 
   useEffect(() => {
-    const tick = () => {
-      const next = Math.max(0, Math.round(prompt.deadlineUnix - Date.now() / 1000));
-      setRemainingSec(next);
-    };
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [prompt.deadlineUnix]);
+    if (prompt && prompt.id !== selectedId) {
+      setSelectedId(prompt.id);
+    }
+  }, [prompt, selectedId]);
 
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useModalA11y(containerRef, () => {
+    if (prompt) onResolve(prompt.id, 'deny');
+  });
+
+  if (!prompt) return null;
+
+  const remainingSec = Math.max(0, Math.round(prompt.deadlineUnix - nowSec));
   const isHighRisk = prompt.riskLevel === 'high';
   const detailEntries = prompt.details ? Object.entries(prompt.details) : [];
+  const totalCount = prompts.length;
+
+  const goRelative = (delta: number) => {
+    if (totalCount <= 1) return;
+    const nextIdx = (currentIdx + delta + totalCount) % totalCount;
+    setSelectedId(prompts[nextIdx].id);
+  };
 
   return (
     <div
@@ -44,17 +66,45 @@ export const AgentApprovalDialog: React.FC<AgentApprovalDialogProps> = ({ prompt
         className="w-full max-w-md rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden text-[var(--text-primary)]"
       >
         <div className="h-11 px-4 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-semibold">
+          <div className="flex items-center gap-2 text-xs font-semibold min-w-0">
             {isHighRisk ? (
               <ShieldAlert className="w-4 h-4 text-[var(--status-warn)] shrink-0" />
             ) : (
               <ShieldCheck className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
             )}
-            <span>{t('agentApprovalTitle')}</span>
+            <span className="truncate">{t('agentApprovalTitle')}</span>
           </div>
-          <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)]">
-            {remainingSec}s
-          </span>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {totalCount > 1 && (
+              <div className="inline-flex items-center gap-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] px-1 py-0.5">
+                <button
+                  type="button"
+                  onClick={() => goRelative(-1)}
+                  title={t('agentApprovalPrev')}
+                  aria-label={t('agentApprovalPrev')}
+                  className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <ChevronLeft className="w-3 h-3" />
+                </button>
+                <span className="px-1 font-mono tabular-nums text-[10.5px] text-[var(--text-secondary)]">
+                  {t('agentApprovalQueue', { current: currentIdx + 1, total: totalCount })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => goRelative(1)}
+                  title={t('agentApprovalNext')}
+                  aria-label={t('agentApprovalNext')}
+                  className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+            <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)]">
+              {remainingSec}s
+            </span>
+          </div>
         </div>
 
         <div className="p-4 space-y-3 text-xs">

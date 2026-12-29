@@ -430,6 +430,15 @@ export const zh = {
   agentApprovalDeny: '拒绝',
   agentApprovalSession: '本次会话允许',
   agentApprovalOnce: '仅本次允许',
+  agentApprovalQueue: '待审批 {current} / {total}',
+  agentApprovalPrev: '上一条审批',
+  agentApprovalNext: '下一条审批',
+  agentAuditTitle: '操作审计日志',
+  agentAuditDesc: '记录最近由外部 Agent 发起的工具调用、策略判定与执行结果。',
+  agentAuditRefresh: '刷新',
+  agentAuditLoading: '正在加载审计记录…',
+  agentAuditEmpty: '暂无 Agent 审计记录',
+  agentAuditLoadMore: '加载更多',
 } as const;
 
 export type I18nKey = keyof typeof zh;

@@ -421,4 +421,13 @@ export const ja: Record<I18nKey, string> = {
   agentApprovalDeny: '拒否',
   agentApprovalSession: 'このセッションで許可',
   agentApprovalOnce: '今回のみ許可',
+  agentApprovalQueue: '{current} / {total}',
+  agentApprovalPrev: '前の承認リクエスト',
+  agentApprovalNext: '次の承認リクエスト',
+  agentAuditTitle: '監査ログ',
+  agentAuditDesc: '接続済み Agent の最近のツール呼び出し、ポリシー判定、実行結果を表示します。',
+  agentAuditRefresh: '更新',
+  agentAuditLoading: '監査ログを読み込み中…',
+  agentAuditEmpty: 'Agent 監査ログはまだありません',
+  agentAuditLoadMore: 'さらに読み込む',
 };

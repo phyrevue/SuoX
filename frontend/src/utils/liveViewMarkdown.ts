@@ -52,12 +52,43 @@ export function isExternalHttpUrl(url: string): boolean {
   return /^https?:\/\//i.test(url.trim());
 }
 
-export function isRelativeAssetUrl(url: string): boolean {
-  const s = sanitizeMarkdownUrl(url);
-  if (!s || s.startsWith('#') || isExternalHttpUrl(s) || /^mailto:/i.test(s)) {
+/**
+ * Verifies a relative Markdown asset path does not traverse above the document's
+ * own directory (defense-in-depth matching backend `ReadFileAsset` containment).
+ */
+export function isContainedRelativeAssetPath(rawHref: string): boolean {
+  const safe = sanitizeMarkdownUrl(rawHref);
+  if (!safe || safe.startsWith('#') || isExternalHttpUrl(safe) || /^mailto:/i.test(safe)) {
     return false;
   }
-  return !s.startsWith('/') && !s.startsWith('\\');
+  const stripped = safe.split(/[?#]/)[0].trim();
+  if (!stripped) return false;
+  let decoded = stripped;
+  try {
+    decoded = decodeURIComponent(stripped);
+  } catch {
+    return false;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(decoded)) return false;
+  const normalized = decoded.replace(/\\/g, '/');
+  if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+    return false;
+  }
+  let depth = 0;
+  for (const seg of normalized.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      depth -= 1;
+      if (depth < 0) return false;
+    } else {
+      depth += 1;
+    }
+  }
+  return depth > 0;
+}
+
+export function isRelativeAssetUrl(url: string): boolean {
+  return isContainedRelativeAssetPath(url);
 }
 
 /**

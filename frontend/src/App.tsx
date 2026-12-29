@@ -19,9 +19,12 @@ import { COMPLETED_STATES, STOPPED_STATES } from './constants/states';
 import { FILE_ROW_HEIGHT } from './constants/ui';
 import { transferStore } from './state/transferStore';
 import {
-  WorkspaceCommandDeduper,
+  applyWorkspaceCommand,
   buildWorkspaceSnapshot,
   isValidWorkspaceCommand,
+  WorkspaceCommandDeduper,
+  WorkspaceSnapshotPusher,
+  type AuthoritativeWorkspaceState,
 } from './state/workspaceStore';
 import type {
   AgentActivityStatus,
@@ -1370,39 +1373,48 @@ export const App: React.FC = () => {
     setLocalBookmarks((prev) => prev.filter((p) => p !== path));
   }, []);
 
-  // Go <-> React Workspace Bridge (Phase 3): push revisioned snapshots, report focus,
-  // and execute serialized Agent UI commands with idempotent acks.
-  const wsRevisionRef = useRef(0);
+  // Go <-> React Workspace Bridge: monotonically serialize snapshots, report focus,
+  // and process Agent UI commands synchronously against an authoritative state ref.
+  const [wsCmdSeq, setWsCmdSeq] = useState(0);
+  const wsLatestCmdSeqRef = useRef(0);
   const wsDeduperRef = useRef<WorkspaceCommandDeduper | null>(null);
   if (wsDeduperRef.current === null) {
     wsDeduperRef.current = new WorkspaceCommandDeduper();
   }
-  const latestWorkspaceSnapshotRef = useRef(
-    buildWorkspaceSnapshot({
-      revision: 0,
-      activeSide,
-      leftActiveId,
-      rightActiveId,
-      leftTabs,
-      rightTabs,
-      liveView: liveViewModal,
-    }),
-  );
+  const wsSnapshotPusherRef = useRef<WorkspaceSnapshotPusher | null>(null);
+  if (wsSnapshotPusherRef.current === null) {
+    wsSnapshotPusherRef.current = new WorkspaceSnapshotPusher((snap) =>
+      api.updateWorkspaceSnapshot(snap),
+    );
+  }
+  const authoritativeWorkspaceRef = useRef<AuthoritativeWorkspaceState>({
+    revision: 0,
+    activeSide,
+    leftActiveId,
+    rightActiveId,
+    leftTabs,
+    rightTabs,
+    liveView: liveViewModal,
+  });
 
   useEffect(() => {
-    wsRevisionRef.current += 1;
-    const snap = buildWorkspaceSnapshot({
-      revision: wsRevisionRef.current,
+    // Skip stale renders superseded by a newer synchronous workspace command.
+    if (wsCmdSeq < wsLatestCmdSeqRef.current) {
+      return;
+    }
+    const prev = authoritativeWorkspaceRef.current;
+    const nextState: AuthoritativeWorkspaceState = {
+      revision: prev.revision + 1,
       activeSide,
       leftActiveId,
       rightActiveId,
       leftTabs,
       rightTabs,
       liveView: liveViewModal,
-    });
-    latestWorkspaceSnapshotRef.current = snap;
-    void api.updateWorkspaceSnapshot(snap);
-  }, [activeSide, leftActiveId, rightActiveId, leftTabs, rightTabs, liveViewModal]);
+    };
+    authoritativeWorkspaceRef.current = nextState;
+    wsSnapshotPusherRef.current!.enqueue(buildWorkspaceSnapshot(nextState));
+  }, [activeSide, leftActiveId, rightActiveId, leftTabs, rightTabs, liveViewModal, wsCmdSeq]);
 
   useEffect(() => {
     void api.reportWindowFocus();
@@ -1438,226 +1450,97 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const wsHandlersRef = useRef({
+    navigateWithSync,
+    connectSiteInSide,
+    loadDirectory,
+    handleCloseTab,
+    updateTab,
+  });
+  wsHandlersRef.current = {
+    navigateWithSync,
+    connectSiteInSide,
+    loadDirectory,
+    handleCloseTab,
+    updateTab,
+  };
+
   useEffect(() => {
     return api.onWorkspaceCommand((rawCmd) => {
       if (!isValidWorkspaceCommand(rawCmd)) return;
       const deduper = wsDeduperRef.current!;
-      if (deduper.has(rawCmd.commandId)) {
-        void api.ackWorkspaceCommand({
-          commandId: rawCmd.commandId,
-          ok: true,
-          revision: latestWorkspaceSnapshotRef.current.revision,
-          snapshot: latestWorkspaceSnapshotRef.current,
-        });
+      const cachedAck = deduper.get(rawCmd.commandId);
+      if (cachedAck) {
+        void api.ackWorkspaceCommand(cachedAck);
         return;
       }
-      deduper.mark(rawCmd.commandId);
 
-      const fail = (errorCode: string, error: string) => {
-        void api.ackWorkspaceCommand({
-          commandId: rawCmd.commandId,
-          ok: false,
-          revision: latestWorkspaceSnapshotRef.current.revision,
-          errorCode,
-          error,
-        });
-      };
+      const outcome = applyWorkspaceCommand(authoritativeWorkspaceRef.current, rawCmd, {
+        sites: sitesRef.current,
+        homeDir: uiRef.current.homeDir || '/',
+        localTitle: uiRef.current.t('localTabTitle'),
+        makeLocalTab,
+      });
 
-      const finish = (nextSnap: typeof latestWorkspaceSnapshotRef.current) => {
-        latestWorkspaceSnapshotRef.current = nextSnap;
-        void api.ackWorkspaceCommand({
-          commandId: rawCmd.commandId,
-          ok: true,
-          revision: nextSnap.revision,
-          snapshot: nextSnap,
-        });
-      };
-
-      const side: 'left' | 'right' =
-        rawCmd.side === 'left' || rawCmd.side === 'right' ? rawCmd.side : activeSide;
-      const snapNow = tabsRef.current;
-      const curList = side === 'left' ? snapNow.leftTabs : snapNow.rightTabs;
-      const curActiveId = side === 'left' ? snapNow.leftActiveId : snapNow.rightActiveId;
-      const targetTab =
-        (rawCmd.tabId ? curList.find((x) => x.id === rawCmd.tabId) : undefined) ??
-        curList.find((x) => x.id === curActiveId) ??
-        curList[0];
-
-      const makeNextSnap = (overrides?: Partial<{
-        activeSide: 'left' | 'right';
-        leftActiveId: string;
-        rightActiveId: string;
-        leftTabs: PaneTab[];
-        rightTabs: PaneTab[];
-        liveView: { tab: PaneTab; entry: Entry } | null;
-      }>) => {
-        wsRevisionRef.current += 1;
-        return buildWorkspaceSnapshot({
-          revision: wsRevisionRef.current,
-          activeSide: overrides?.activeSide ?? activeSide,
-          leftActiveId: overrides?.leftActiveId ?? snapNow.leftActiveId,
-          rightActiveId: overrides?.rightActiveId ?? snapNow.rightActiveId,
-          leftTabs: overrides?.leftTabs ?? snapNow.leftTabs,
-          rightTabs: overrides?.rightTabs ?? snapNow.rightTabs,
-          liveView: overrides && 'liveView' in overrides ? (overrides.liveView ?? null) : liveViewModal,
-        });
-      };
-
-      switch (rawCmd.action) {
-        case 'focus_pane': {
-          setActiveSide(side);
-          finish(makeNextSnap({ activeSide: side }));
-          return;
+      if (outcome.ack.ok) {
+        wsLatestCmdSeqRef.current += 1;
+        setWsCmdSeq(wsLatestCmdSeqRef.current);
+        authoritativeWorkspaceRef.current = outcome.nextState;
+        tabsRef.current = {
+          leftTabs: outcome.nextState.leftTabs,
+          rightTabs: outcome.nextState.rightTabs,
+          leftActiveId: outcome.nextState.leftActiveId,
+          rightActiveId: outcome.nextState.rightActiveId,
+        };
+        if (outcome.ack.snapshot) {
+          wsSnapshotPusherRef.current!.enqueue(outcome.ack.snapshot);
         }
-        case 'navigate_pane': {
-          if (!targetTab || !rawCmd.path) {
-            fail('invalid_request', 'navigate_pane requires an active tab and path');
-            return;
-          }
-          setActiveSide(side);
-          void navigateWithSync(side, targetTab.id, rawCmd.path);
-          const updatedList = curList.map((x) =>
-            x.id === targetTab.id ? { ...x, path: rawCmd.path! } : x,
-          );
-          finish(
-            makeNextSnap({
-              activeSide: side,
-              leftTabs: side === 'left' ? updatedList : snapNow.leftTabs,
-              rightTabs: side === 'right' ? updatedList : snapNow.rightTabs,
-            }),
-          );
-          return;
-        }
-        case 'open_tab': {
-          setActiveSide(side);
-          if (rawCmd.siteId || (rawCmd.endpointId && rawCmd.endpointId.startsWith('sftp:'))) {
-            const siteId = rawCmd.siteId || rawCmd.endpointId!.slice(5);
-            const site = sitesRef.current.find((s) => s.id === siteId);
-            if (!site) {
-              fail('site_not_found', `site ${siteId} not found`);
-              return;
+
+        const handlers = wsHandlersRef.current;
+        const eff = outcome.sideEffect;
+        switch (eff.kind) {
+          case 'none':
+            setActiveSide(outcome.nextState.activeSide);
+            break;
+          case 'navigate':
+            setActiveSide(eff.side);
+            void handlers.navigateWithSync(eff.side, eff.tabId, eff.path);
+            break;
+          case 'connect_site':
+            setActiveSide(eff.side);
+            void handlers.connectSiteInSide(eff.site, eff.side);
+            break;
+          case 'load_local_tab':
+            setActiveSide(eff.side);
+            if (eff.side === 'left') {
+              setLeftTabs(outcome.nextState.leftTabs);
+              setLeftActiveId(eff.tab.id);
+            } else {
+              setRightTabs(outcome.nextState.rightTabs);
+              setRightActiveId(eff.tab.id);
             }
-            const nextSite = rawCmd.path ? { ...site, defaultRemoteDir: rawCmd.path } : site;
-            void connectSiteInSide(nextSite, side);
-            finish(makeNextSnap({ activeSide: side }));
-            return;
-          }
-          const targetPath = rawCmd.path || uiRef.current.homeDir || '/';
-          const nt = makeLocalTab(targetPath);
-          const nextList = [...curList, nt];
-          if (side === 'left') {
-            setLeftTabs(nextList);
-            setLeftActiveId(nt.id);
-          } else {
-            setRightTabs(nextList);
-            setRightActiveId(nt.id);
-          }
-          void loadDirectory(side, nt.id, 'local', targetPath, false);
-          finish(
-            makeNextSnap({
-              activeSide: side,
-              leftTabs: side === 'left' ? nextList : snapNow.leftTabs,
-              rightTabs: side === 'right' ? nextList : snapNow.rightTabs,
-              leftActiveId: side === 'left' ? nt.id : snapNow.leftActiveId,
-              rightActiveId: side === 'right' ? nt.id : snapNow.rightActiveId,
-            }),
-          );
-          return;
+            void handlers.loadDirectory(eff.side, eff.tab.id, 'local', eff.path, false);
+            break;
+          case 'close_tab':
+            handlers.handleCloseTab(eff.side, eff.tabId);
+            break;
+          case 'select_paths':
+            handlers.updateTab(eff.side, eff.tabId, (cur) => ({
+              ...cur,
+              selectedPaths: eff.paths,
+              focusedIndex: eff.paths.length > 0 ? 0 : -1,
+            }));
+            break;
+          case 'set_live_view':
+            setLiveViewModal(eff.liveView);
+            break;
         }
-        case 'close_tab': {
-          if (!targetTab) {
-            fail('invalid_request', 'no tab to close');
-            return;
-          }
-          if (curList.length <= 1) {
-            fail('cannot_close_last_tab', 'cannot close the last remaining tab in a pane');
-            return;
-          }
-          handleCloseTab(side, targetTab.id);
-          const idx = curList.findIndex((x) => x.id === targetTab.id);
-          const nextList = curList.filter((x) => x.id !== targetTab.id);
-          const nextActiveId =
-            curActiveId === targetTab.id ? nextList[Math.min(idx, nextList.length - 1)].id : curActiveId;
-          finish(
-            makeNextSnap({
-              leftTabs: side === 'left' ? nextList : snapNow.leftTabs,
-              rightTabs: side === 'right' ? nextList : snapNow.rightTabs,
-              leftActiveId: side === 'left' ? nextActiveId : snapNow.leftActiveId,
-              rightActiveId: side === 'right' ? nextActiveId : snapNow.rightActiveId,
-            }),
-          );
-          return;
-        }
-        case 'select_paths': {
-          if (!targetTab) {
-            fail('invalid_request', 'no active tab');
-            return;
-          }
-          const paths = Array.isArray(rawCmd.paths) ? rawCmd.paths : [];
-          updateTab(side, targetTab.id, (cur) => ({
-            ...cur,
-            selectedPaths: paths,
-            focusedIndex: paths.length > 0 ? 0 : -1,
-          }));
-          const nextList = curList.map((x) =>
-            x.id === targetTab.id ? { ...x, selectedPaths: paths } : x,
-          );
-          finish(
-            makeNextSnap({
-              leftTabs: side === 'left' ? nextList : snapNow.leftTabs,
-              rightTabs: side === 'right' ? nextList : snapNow.rightTabs,
-            }),
-          );
-          return;
-        }
-        case 'open_live_view': {
-          if (!rawCmd.path) {
-            fail('invalid_request', 'open_live_view requires path');
-            return;
-          }
-          const epId = rawCmd.endpointId || targetTab?.endpointId || 'local';
-          const matchedTab =
-            [...snapNow.leftTabs, ...snapNow.rightTabs].find((x) => x.endpointId === epId) ??
-            targetTab ??
-            makeLocalTab(uiRef.current.homeDir);
-          const syntheticTab: PaneTab =
-            matchedTab.endpointId === epId
-              ? matchedTab
-              : {
-                  ...matchedTab,
-                  endpointId: epId,
-                  title:
-                    epId === 'local'
-                      ? uiRef.current.t('localTabTitle')
-                      : sitesRef.current.find((s) => `sftp:${s.id}` === epId)?.name ?? epId,
-                };
-          const cleaned = rawCmd.path.replace(/\/+$/, '');
-          const baseName = cleaned.slice(cleaned.lastIndexOf('/') + 1) || cleaned;
-          const existingEntry = syntheticTab.entries.find((e) => e.path === rawCmd.path);
-          const liveEntry: Entry = existingEntry ?? {
-            name: baseName,
-            path: rawCmd.path,
-            isDir: false,
-            isSymlink: false,
-            size: 0,
-            mode: 0o644,
-            modTimeUnix: 0,
-          };
-          const nextLive = { tab: syntheticTab, entry: liveEntry };
-          setLiveViewModal(nextLive);
-          finish(makeNextSnap({ liveView: nextLive }));
-          return;
-        }
-        case 'close_live_view': {
-          setLiveViewModal(null);
-          finish(makeNextSnap({ liveView: null }));
-          return;
-        }
-        default:
-          fail('invalid_action', `unsupported workspace action: ${rawCmd.action}`);
       }
+
+      deduper.record(rawCmd.commandId, outcome.ack);
+      void api.ackWorkspaceCommand(outcome.ack);
     });
-  }, [activeSide, connectSiteInSide, handleCloseTab, liveViewModal, loadDirectory, navigateWithSync, updateTab]);
+  }, []);
 
   const isLight = theme === 'light';
 
@@ -1729,18 +1612,27 @@ export const App: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1 text-xs shrink-0">
-          {(agentStatus.enabled || agentStatus.activeCalls > 0) && (
+          {(agentStatus.enabled || agentStatus.activeCalls > 0 || approvalQueue.length > 0) && (
             <div className="h-7 flex items-center gap-1.5 px-2 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] mr-1">
               <span
                 className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{
                   backgroundColor:
-                    agentStatus.activeCalls > 0 ? 'var(--accent)' : 'var(--status-ok)',
+                    approvalQueue.length > 0
+                      ? 'var(--status-warn)'
+                      : agentStatus.activeCalls > 0
+                        ? 'var(--accent)'
+                        : 'var(--status-ok)',
                 }}
               />
               <span className="text-[11px]">
                 {agentStatus.lastClient ? `Agent · ${agentStatus.lastClient}` : 'Agent'}
               </span>
+              {approvalQueue.length > 0 && (
+                <span className="px-1 rounded bg-[var(--bg-canvas)] font-mono tabular-nums text-[10px] text-[var(--status-warn)]">
+                  {approvalQueue.length}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2226,7 +2118,7 @@ export const App: React.FC = () => {
       <Presence>
         {approvalQueue.length > 0 && (
           <AgentApprovalDialog
-            prompt={approvalQueue[0]}
+            prompts={approvalQueue}
             onResolve={(approvalId, decision) => {
               setApprovalQueue((prev) => prev.filter((p) => p.id !== approvalId));
               void api.resolveAgentApproval(approvalId, decision);

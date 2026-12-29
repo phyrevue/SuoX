@@ -421,4 +421,13 @@ export const ko: Record<I18nKey, string> = {
   agentApprovalDeny: '거부',
   agentApprovalSession: '이번 세션 허용',
   agentApprovalOnce: '한 번만 허용',
+  agentApprovalQueue: '{current} / {total}',
+  agentApprovalPrev: '이전 승인 요청',
+  agentApprovalNext: '다음 승인 요청',
+  agentAuditTitle: '감사 로그',
+  agentAuditDesc: '연결된 Agent의 최근 도구 호출, 정책 판정 및 실행 결과입니다.',
+  agentAuditRefresh: '새로고침',
+  agentAuditLoading: '감사 로그 불러오는 중…',
+  agentAuditEmpty: 'Agent 감사 기록이 아직 없습니다',
+  agentAuditLoadMore: '더 보기',
 };

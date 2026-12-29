@@ -421,4 +421,13 @@ export const pt: Record<I18nKey, string> = {
   agentApprovalDeny: 'Negar',
   agentApprovalSession: 'Permitir nesta sessão',
   agentApprovalOnce: 'Permitir uma vez',
+  agentApprovalQueue: '{current} / {total}',
+  agentApprovalPrev: 'Solicitação anterior',
+  agentApprovalNext: 'Próxima solicitação',
+  agentAuditTitle: 'Registro de auditoria',
+  agentAuditDesc: 'Chamadas recentes de ferramentas, decisões de política e resultados dos agentes.',
+  agentAuditRefresh: 'Atualizar',
+  agentAuditLoading: 'Carregando auditoria…',
+  agentAuditEmpty: 'Nenhum registro de auditoria ainda',
+  agentAuditLoadMore: 'Carregar mais',
 };
