@@ -371,4 +371,22 @@ export const ko: Record<I18nKey, string> = {
   sidebarAddBookmark: '현재 로컬 폴더 북마크',
   sidebarRemoveBookmark: '북마크 제거',
   sidebarNoSites: '저장된 사이트가 없습니다',
+
+  // LiveView Markdown & Copy
+  liveViewPreview: '미리보기',
+  liveViewSource: '원본',
+  liveViewWordWrap: '자동 줄바꿈 전환',
+  liveViewCopyMarkdown: 'Markdown 복사',
+  liveViewCopyPlain: '일반 텍스트 복사',
+  liveViewCopySelection: '선택 영역 복사',
+  liveViewCopyCode: '코드 복사',
+  liveViewCopyFailed: '복사 실패: {err}',
+  liveViewSelectionPaused: '텍스트 선택 중 새로고침 일시 중지 · 대기 중인 업데이트 {count}건',
+  liveViewApplyPending: '지금 적용',
+  liveViewMarkdownTooLarge: '문서가 2 MiB를 초과하여 원본 보기로 전환되었습니다.',
+  liveViewFrontmatter: '프론트매터',
+  liveViewImageFailed: '이미지 로드 실패',
+  liveViewExternalImage: '외부 이미지(브라우저에서 열기)',
+  liveViewModeDocument: '문서 모드',
+  liveViewModeTail: '로그 추적',
 };

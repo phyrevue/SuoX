@@ -380,6 +380,24 @@ export const zh = {
   sidebarAddBookmark: '收藏当前本地目录',
   sidebarRemoveBookmark: '移除书签',
   sidebarNoSites: '暂无保存的站点',
+
+  // LiveView Markdown & Copy
+  liveViewPreview: '预览',
+  liveViewSource: '源码',
+  liveViewWordWrap: '切换自动换行',
+  liveViewCopyMarkdown: '复制源码',
+  liveViewCopyPlain: '复制纯文本',
+  liveViewCopySelection: '复制选中文字',
+  liveViewCopyCode: '复制代码',
+  liveViewCopyFailed: '复制失败: {err}',
+  liveViewSelectionPaused: '选中文本期间已暂停刷新 · 有 {count} 处新改动',
+  liveViewApplyPending: '立即应用',
+  liveViewMarkdownTooLarge: '文件超过 2 MiB，已自动切回源码视图以保持流畅。',
+  liveViewFrontmatter: '文档元数据',
+  liveViewImageFailed: '图片加载失败',
+  liveViewExternalImage: '外部图片（点击在浏览器打开）',
+  liveViewModeDocument: '文档模式',
+  liveViewModeTail: '日志追踪',
 } as const;
 
 export type I18nKey = keyof typeof zh;

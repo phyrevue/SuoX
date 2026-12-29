@@ -371,4 +371,22 @@ export const ru: Record<I18nKey, string> = {
   sidebarAddBookmark: 'Добавить текущую локальную папку в закладки',
   sidebarRemoveBookmark: 'Удалить закладку',
   sidebarNoSites: 'Сохранённых сайтов пока нет',
+
+  // LiveView Markdown & Copy
+  liveViewPreview: 'Просмотр',
+  liveViewSource: 'Исходник',
+  liveViewWordWrap: 'Перенос строк',
+  liveViewCopyMarkdown: 'Копировать Markdown',
+  liveViewCopyPlain: 'Копировать текст',
+  liveViewCopySelection: 'Копировать выделенное',
+  liveViewCopyCode: 'Копировать код',
+  liveViewCopyFailed: 'Ошибка копирования: {err}',
+  liveViewSelectionPaused: 'Обновление приостановлено при выделении · новых: {count}',
+  liveViewApplyPending: 'Применить',
+  liveViewMarkdownTooLarge: 'Файл больше 2 MiB; показан исходный текст.',
+  liveViewFrontmatter: 'Метаданные',
+  liveViewImageFailed: 'не удалось загрузить изображение',
+  liveViewExternalImage: 'Внешнее изображение (открыть в браузере)',
+  liveViewModeDocument: 'Документ',
+  liveViewModeTail: 'Хвост лога',
 };

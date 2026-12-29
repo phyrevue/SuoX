@@ -26,6 +26,14 @@ import {
 } from '../src/utils/floatingWindow.ts';
 import { applyLiveViewChunk } from '../src/utils/liveViewText.ts';
 import {
+  extractFrontmatter,
+  flushPendingSnapshot,
+  isMarkdownFileName,
+  receiveLiveSnapshot,
+  resolveRelativeDocumentPath,
+  sanitizeMarkdownUrl,
+} from '../src/utils/liveViewMarkdown.ts';
+import {
   applyArchiveExtension,
   defaultArchiveBaseName,
   parseArchiveName,
@@ -368,4 +376,47 @@ test('transfer speed aggregation sums only actively running tasks and prunes sta
   const pruned = pruneTransferSpeeds(tasks, speeds);
   assert.deepEqual(pruned, { t1: 4_100_000, t2: 2_900_000 });
   assert.equal(pruneTransferSpeeds(tasks, pruned), pruned);
+});
+
+test('markdown live view sanitizes URLs, parses frontmatter, and protects active selections', () => {
+  assert.equal(isMarkdownFileName('README.md'), true);
+  assert.equal(isMarkdownFileName('report.MARKDOWN'), true);
+  assert.equal(isMarkdownFileName('train.log'), false);
+
+  // URL sanitization blocks XSS/exfiltration schemes while allowing safe targets.
+  assert.equal(sanitizeMarkdownUrl('https://example.com/docs'), 'https://example.com/docs');
+  assert.equal(sanitizeMarkdownUrl('#section-1'), '#section-1');
+  assert.equal(sanitizeMarkdownUrl('./plots/loss.png'), './plots/loss.png');
+  assert.equal(sanitizeMarkdownUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeMarkdownUrl('JaVaScRiPt:alert(1)'), '');
+  assert.equal(sanitizeMarkdownUrl('java%09script:alert(1)'), '');
+  assert.equal(sanitizeMarkdownUrl('data:text/html,<script>alert(1)</script>'), '');
+  assert.equal(sanitizeMarkdownUrl('vbscript:msgbox(1)'), '');
+  assert.equal(sanitizeMarkdownUrl('//evil.example/a.png'), '');
+
+  // Relative document link resolution.
+  assert.equal(resolveRelativeDocumentPath('/data/exp/run_1/report.md', './notes.md'), '/data/exp/run_1/notes.md');
+  assert.equal(resolveRelativeDocumentPath('/data/exp/run_1/report.md', '../summary.md#top'), '/data/exp/summary.md');
+  assert.equal(resolveRelativeDocumentPath('/data/exp/run_1/report.md', 'https://example.com'), null);
+
+  // Frontmatter extraction.
+  const fm = extractFrontmatter('---\ntitle: "Run 042"\nauthor: SuoX\n---\n\n# Heading\nBody');
+  assert.deepEqual(fm.entries, [
+    { key: 'title', value: 'Run 042' },
+    { key: 'author', value: 'SuoX' },
+  ]);
+  assert.equal(fm.body, '# Heading\nBody');
+
+  // Selection-preserving refresh holds updates while user selects text.
+  let state = { displayed: 'v1', pending: null, pendingCount: 0 };
+  state = receiveLiveSnapshot(state, 'v2', true);
+  state = receiveLiveSnapshot(state, 'v3', true);
+  assert.equal(state.displayed, 'v1');
+  assert.equal(state.pending, 'v3');
+  assert.equal(state.pendingCount, 2);
+
+  const flushed = flushPendingSnapshot(state);
+  assert.equal(flushed.displayed, 'v3');
+  assert.equal(flushed.pending, null);
+  assert.equal(flushed.pendingCount, 0);
 });

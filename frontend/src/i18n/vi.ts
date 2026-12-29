@@ -371,4 +371,22 @@ export const vi: Record<I18nKey, string> = {
   sidebarAddBookmark: 'Đánh dấu thư mục cục bộ hiện tại',
   sidebarRemoveBookmark: 'Xóa dấu trang',
   sidebarNoSites: 'Chưa có máy chủ nào được lưu',
+
+  // LiveView Markdown & Copy
+  liveViewPreview: 'Xem trước',
+  liveViewSource: 'Mã nguồn',
+  liveViewWordWrap: 'Bật/tắt xuống dòng',
+  liveViewCopyMarkdown: 'Sao chép Markdown',
+  liveViewCopyPlain: 'Sao chép văn bản thuần',
+  liveViewCopySelection: 'Sao chép vùng chọn',
+  liveViewCopyCode: 'Sao chép mã',
+  liveViewCopyFailed: 'Sao chép thất bại: {err}',
+  liveViewSelectionPaused: 'Tạm dừng làm mới khi đang chọn · {count} cập nhật chờ',
+  liveViewApplyPending: 'Áp dụng ngay',
+  liveViewMarkdownTooLarge: 'Tệp vượt quá 2 MiB; đã chuyển sang văn bản thuần.',
+  liveViewFrontmatter: 'Siêu dữ liệu',
+  liveViewImageFailed: 'không thể tải ảnh',
+  liveViewExternalImage: 'Ảnh ngoài (mở trong trình duyệt)',
+  liveViewModeDocument: 'Tài liệu',
+  liveViewModeTail: 'Theo dõi log',
 };

@@ -371,4 +371,22 @@ export const zhTW: Record<I18nKey, string> = {
   sidebarAddBookmark: '收藏目前本機目錄',
   sidebarRemoveBookmark: '移除書籤',
   sidebarNoSites: '尚無儲存的站點',
+
+  // LiveView Markdown & Copy
+  liveViewPreview: '預覽',
+  liveViewSource: '原始碼',
+  liveViewWordWrap: '切換自動換行',
+  liveViewCopyMarkdown: '複製原始碼',
+  liveViewCopyPlain: '複製純文字',
+  liveViewCopySelection: '複製選取文字',
+  liveViewCopyCode: '複製程式碼',
+  liveViewCopyFailed: '複製失敗: {err}',
+  liveViewSelectionPaused: '選取文字期間已暫停重新整理 · 有 {count} 處新變動',
+  liveViewApplyPending: '立即套用',
+  liveViewMarkdownTooLarge: '檔案超過 2 MiB，已自動切回原始碼檢視以保持流暢。',
+  liveViewFrontmatter: '文件中繼資料',
+  liveViewImageFailed: '圖片載入失敗',
+  liveViewExternalImage: '外部圖片（點擊於瀏覽器開啟）',
+  liveViewModeDocument: '文件模式',
+  liveViewModeTail: '日誌追蹤',
 };

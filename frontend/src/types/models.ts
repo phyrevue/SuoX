@@ -203,6 +203,23 @@ export interface FileTailChunk {
   binary: boolean;
 }
 
+export interface FileDocumentSnapshot {
+  content: string;
+  revision: string;
+  size: number;
+  modTimeUnix: number;
+  binary: boolean;
+  truncated: boolean;
+  unchanged: boolean;
+  verifyMode?: string;
+}
+
+export interface FileAssetResult {
+  mimeType: string;
+  dataBase64: string;
+  size: number;
+}
+
 export interface EditEvent {
   sessionId: string;
   endpointId: string;

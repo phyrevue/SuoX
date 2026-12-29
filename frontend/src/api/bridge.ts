@@ -10,6 +10,8 @@ import type {
   EditorCandidate,
   EnqueueRequest,
   Entry,
+  FileAssetResult,
+  FileDocumentSnapshot,
   FileTailChunk,
   ProgressEvent,
   ReconnectEvent,
@@ -65,6 +67,16 @@ interface WailsAppBindings {
   StopEditSession: (sessionID: string) => Promise<void>;
   DetectEditors: () => Promise<EditorCandidate[]>;
   ReadFileTail: (endpointID: string, filePath: string, fromOffset: number, maxBytes: number) => Promise<FileTailChunk>;
+  ReadFileDocument: (
+    endpointID: string,
+    filePath: string,
+    knownRevision: string,
+    maxBytes: number,
+    verifyMode: string,
+  ) => Promise<FileDocumentSnapshot>;
+  ReadFileAsset: (endpointID: string, baseFilePath: string, relAssetPath: string) => Promise<FileAssetResult>;
+  CopyText: (text: string) => Promise<void>;
+  OpenExternalURL: (rawURL: string) => Promise<void>;
   CompareDirectories: (req: CompareRequest) => Promise<CompareSummary>;
   ExecuteSyncPlan: (
     leftEndpoint: string,
@@ -147,6 +159,35 @@ export const api = {
   detectEditors: () => app().DetectEditors(),
   readFileTail: (endpointID: string, filePath: string, fromOffset: number, maxBytes = 131072) =>
     app().ReadFileTail(endpointID, filePath, fromOffset, maxBytes),
+  readFileDocument: (
+    endpointID: string,
+    filePath: string,
+    knownRevision = '',
+    maxBytes = 4 * 1024 * 1024,
+    verifyMode: 'stat' | 'periodic' | 'force' = 'stat',
+  ) => app().ReadFileDocument(endpointID, filePath, knownRevision, maxBytes, verifyMode),
+  readFileAsset: (endpointID: string, baseFilePath: string, relAssetPath: string) =>
+    app().ReadFileAsset(endpointID, baseFilePath, relAssetPath),
+  copyText: async (text: string): Promise<void> => {
+    const b = window.go?.main?.App;
+    if (b?.CopyText) {
+      await b.CopyText(text);
+      return;
+    }
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    throw new Error('clipboard unavailable');
+  },
+  openExternalURL: async (rawURL: string): Promise<void> => {
+    const b = window.go?.main?.App;
+    if (b?.OpenExternalURL) {
+      await b.OpenExternalURL(rawURL);
+      return;
+    }
+    window.open(rawURL, '_blank', 'noopener,noreferrer');
+  },
   compareDirectories: (req: CompareRequest) => app().CompareDirectories(req),
   executeSyncPlan: (
     leftEndpoint: string,

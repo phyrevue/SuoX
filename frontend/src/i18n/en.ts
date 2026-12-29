@@ -371,4 +371,22 @@ export const en: Record<I18nKey, string> = {
   sidebarAddBookmark: 'Bookmark current local folder',
   sidebarRemoveBookmark: 'Remove bookmark',
   sidebarNoSites: 'No saved sites yet',
+
+  // LiveView Markdown & Copy
+  liveViewPreview: 'Preview',
+  liveViewSource: 'Source',
+  liveViewWordWrap: 'Toggle word wrap',
+  liveViewCopyMarkdown: 'Copy Markdown',
+  liveViewCopyPlain: 'Copy Plain Text',
+  liveViewCopySelection: 'Copy Selection',
+  liveViewCopyCode: 'Copy Code',
+  liveViewCopyFailed: 'Copy failed: {err}',
+  liveViewSelectionPaused: 'Updates paused while selecting · {count} pending update(s)',
+  liveViewApplyPending: 'Apply now',
+  liveViewMarkdownTooLarge: 'Document exceeds 2 MiB; showing raw text for smooth performance.',
+  liveViewFrontmatter: 'Frontmatter',
+  liveViewImageFailed: 'failed to load image',
+  liveViewExternalImage: 'External image (open in browser)',
+  liveViewModeDocument: 'Document',
+  liveViewModeTail: 'Tail log',
 };

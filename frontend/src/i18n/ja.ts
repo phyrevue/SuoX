@@ -371,4 +371,22 @@ export const ja: Record<I18nKey, string> = {
   sidebarAddBookmark: '現在のローカルフォルダをブックマーク',
   sidebarRemoveBookmark: 'ブックマークを削除',
   sidebarNoSites: '保存されたサイトはありません',
+
+  // LiveView Markdown & Copy
+  liveViewPreview: 'プレビュー',
+  liveViewSource: 'ソース',
+  liveViewWordWrap: '折り返しを切り替え',
+  liveViewCopyMarkdown: 'Markdownをコピー',
+  liveViewCopyPlain: 'プレーンテキストをコピー',
+  liveViewCopySelection: '選択範囲をコピー',
+  liveViewCopyCode: 'コードをコピー',
+  liveViewCopyFailed: 'コピーに失敗しました: {err}',
+  liveViewSelectionPaused: '選択中は更新を一時停止しています · {count} 件の更新',
+  liveViewApplyPending: '今すぐ適用',
+  liveViewMarkdownTooLarge: '2 MiB を超えるためソース表示に切り替えました。',
+  liveViewFrontmatter: 'フロントマター',
+  liveViewImageFailed: '画像を読み込めません',
+  liveViewExternalImage: '外部画像（ブラウザで開く）',
+  liveViewModeDocument: 'ドキュメント',
+  liveViewModeTail: 'ログ追跡',
 };

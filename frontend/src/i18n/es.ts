@@ -371,4 +371,22 @@ export const es: Record<I18nKey, string> = {
   sidebarAddBookmark: 'Guardar carpeta local actual',
   sidebarRemoveBookmark: 'Quitar marcador',
   sidebarNoSites: 'No hay sitios guardados',
+
+  // LiveView Markdown & Copy
+  liveViewPreview: 'Vista previa',
+  liveViewSource: 'Fuente',
+  liveViewWordWrap: 'Alternar ajuste de línea',
+  liveViewCopyMarkdown: 'Copiar Markdown',
+  liveViewCopyPlain: 'Copiar texto plano',
+  liveViewCopySelection: 'Copiar selección',
+  liveViewCopyCode: 'Copiar código',
+  liveViewCopyFailed: 'Error al copiar: {err}',
+  liveViewSelectionPaused: 'Actualizaciones pausadas al seleccionar · {count} pendiente(s)',
+  liveViewApplyPending: 'Aplicar ahora',
+  liveViewMarkdownTooLarge: 'El archivo supera 2 MiB; se muestra en texto sin formato.',
+  liveViewFrontmatter: 'Metadatos',
+  liveViewImageFailed: 'no se pudo cargar la imagen',
+  liveViewExternalImage: 'Imagen externa (abrir en navegador)',
+  liveViewModeDocument: 'Documento',
+  liveViewModeTail: 'Seguimiento de log',
 };

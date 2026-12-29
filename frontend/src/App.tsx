@@ -801,7 +801,7 @@ export const App: React.FC = () => {
   const handleCopyPath = useCallback(
     async (fullPath: string) => {
       try {
-        await navigator.clipboard.writeText(fullPath);
+        await api.copyText(fullPath);
         showToast(uiRef.current.t('toastPathCopied', { path: fullPath }));
       } catch {
         showToast(fullPath);
@@ -1106,7 +1106,16 @@ export const App: React.FC = () => {
       }
 
       const inFloatingWindow =
-        e.target instanceof HTMLElement && !!e.target.closest('[data-floating-window]');
+        (e.target instanceof HTMLElement && !!e.target.closest('[data-floating-window]')) ||
+        (document.activeElement instanceof HTMLElement &&
+          !!document.activeElement.closest('[data-floating-window]'));
+
+      const selectionInFloatingWindow = (() => {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) return false;
+        const anchor = sel.anchorNode instanceof HTMLElement ? sel.anchorNode : sel.anchorNode?.parentElement;
+        return !!anchor?.closest('[data-floating-window]');
+      })();
 
       const anyModalOpen =
         showSiteManager ||
@@ -1122,7 +1131,7 @@ export const App: React.FC = () => {
         !!compressModal ||
         !!openWithModal;
 
-      if ((inInput && !selectionTransfer) || inFloatingWindow || anyModalOpen) {
+      if ((inInput && !selectionTransfer) || inFloatingWindow || selectionInFloatingWindow || anyModalOpen) {
         return;
       }
 
