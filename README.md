@@ -10,7 +10,8 @@
 
 SuoX is a dual-pane SFTP/SSH desktop client. Each pane can open a local directory or a remote site independently. When site policies allow and the servers can reach each other, files can transfer directly server-to-server.
 
-- Dual-pane, multi-tab workspace with local and remote file management, directory comparison, live log viewing, and remote file editing.
+- Dual-pane, multi-tab workspace with local and remote file management, directory comparison, live Markdown/log viewing, and remote file editing.
+- Native **Agent / MCP** integration (`suox mcp`) with per-site opt-in, path prefix allowlists, optimistic-concurrency atomic writes, interactive GUI approvals, and a top-bar Kill Switch.
 - Supports passwords, SSH private keys, SSH Agent, and importing sites from `~/.ssh/config`.
 - Transfer queue with pause and checkpoint resume. Automatically falls back to local streaming relay when direct server-to-server transfer is unavailable.
 
@@ -19,8 +20,8 @@ SuoX is a dual-pane SFTP/SSH desktop client. Each pane can open a local director
 Download the matching Linux tarball from [GitHub Releases](https://github.com/phyrevue/SuoX/releases). `linux-amd64` targets x86-64 and requires glibc 2.34+, GTK 3, and WebKitGTK 4.1 at runtime. Package names by distro are listed in the [Wails Linux dependencies guide](https://v2.wails.io/docs/guides/linux-distro-support/).
 
 ```sh
-tar -xzf SuoX-0.1.19-linux-amd64.tar.gz
-cd SuoX-0.1.19-linux-amd64
+tar -xzf SuoX-0.2.0-linux-amd64.tar.gz
+cd SuoX-0.2.0-linux-amd64
 ./suox
 ```
 
@@ -52,6 +53,34 @@ Right-click **Copy** (or press `Ctrl+C`) in a file pane, navigate to the destina
 **Preferences → Transfers → Use snapshots for downloads** is enabled by default for remote-to-local drag-and-drop, copy to opposite pane, `F5`, and directory compare downloads. Files inside folders are captured individually using the active conflict policy.
 
 Right-click **Download Current Snapshot** to trigger a one-off snapshot download with automatic renaming on collision. Each snapshot bounds reads to the file length at open time and verifies the captured range with SHA-256—ideal for growing logs or atomically replaced JSON files.
+
+## LiveView Markdown & Reliable Copy
+
+Press `Space` or choose **Live View** on any local or remote text/Markdown file:
+
+- **Document mode & Tail mode**: Markdown files (`.md` / `.mdx` / `.markdown`) automatically open in full-document snapshot mode with offline GFM, YAML Frontmatter, KaTeX math, syntax highlighting, and relative image previews; log files continue streaming incrementally in tail mode.
+- **Reliable copy & selection protection**: Select text freely and copy via `Ctrl+C`, right-click menu, per-code-block copy, or toolbar copy (Markdown source / plain text). Live refreshes automatically pause while text is selected so your highlight is never disrupted.
+
+## Agent / MCP Integration (`suox mcp`)
+
+SuoX ships a built-in stdio MCP server (`suox mcp`) that attaches over `SO_PEERCRED`-authenticated local IPC to your running SuoX GUI window—no separate daemon or port needed.
+
+1. Launch SuoX, open **Preferences → Agent / MCP**, enable local Agent control, choose a permission tier (`read_only`, `read_transfer`, or `full_approval`), and optionally configure path prefix allowlists.
+2. In **Site Manager**, explicitly enable **Allow Agent access to this site** for any remote site you want Agents to access.
+3. Add SuoX to your MCP client configuration (or click **Copy config** in Preferences):
+
+```json
+{
+  "mcpServers": {
+    "suox": {
+      "command": "suox",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+By design, `suox mcp` never exposes arbitrary SSH shell execution (`ssh_exec`) and never auto-trusts unknown SSH host keys. High-risk actions trigger an interactive approval dialog in SuoX, and the top-bar **Stop Agent** kill switch immediately disables access, revokes session grants, and cancels Agent-initiated transfers.
 
 ## Building from Source
 

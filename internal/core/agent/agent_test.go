@@ -139,7 +139,7 @@ func TestPathAllowlistAndSymlinkEscapeDefense(t *testing.T) {
 	}
 
 	// Sensitive .ssh path always blocked even without rules.
-	if _, err := ValidatePath(context.Background(), fs, "local", "/home/test/.ssh/id_ed25519", false, nil); err == nil || err.Code != CodePathOutOfScope {
+	if _, err := ValidatePath(context.Background(), fs, "local", filepath.Join(t.TempDir(), ".ssh", "id_ed25519"), false, nil); err == nil || err.Code != CodePathOutOfScope {
 		t.Fatalf("expected .ssh path to be blocked, got %v", err)
 	}
 }
