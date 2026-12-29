@@ -292,3 +292,59 @@ export interface TableColumnConfig {
   visible: Record<OptionalColumnKey, boolean>;
   widths: Record<OptionalColumnKey, number>;
 }
+
+export interface WorkspacePaneTabSummary {
+  id: string;
+  title: string;
+  endpointId: string;
+  siteId?: string;
+  path: string;
+  selectedPaths: string[];
+  loading: boolean;
+  error?: string;
+}
+
+export interface WorkspaceLiveViewSummary {
+  endpointId: string;
+  path: string;
+  name: string;
+}
+
+export interface WorkspaceSnapshot {
+  revision: number;
+  windowId?: string;
+  activeSide: 'left' | 'right';
+  leftActiveId: string;
+  rightActiveId: string;
+  leftTabs: WorkspacePaneTabSummary[];
+  rightTabs: WorkspacePaneTabSummary[];
+  liveView?: WorkspaceLiveViewSummary;
+}
+
+export interface WorkspaceCommand {
+  commandId: string;
+  baseRevision?: number;
+  action:
+    | 'navigate_pane'
+    | 'open_tab'
+    | 'close_tab'
+    | 'select_paths'
+    | 'open_live_view'
+    | 'close_live_view'
+    | 'focus_pane';
+  side?: 'left' | 'right';
+  tabId?: string;
+  endpointId?: string;
+  siteId?: string;
+  path?: string;
+  paths?: string[];
+}
+
+export interface WorkspaceCommandAck {
+  commandId: string;
+  ok: boolean;
+  revision: number;
+  snapshot?: WorkspaceSnapshot;
+  errorCode?: string;
+  error?: string;
+}

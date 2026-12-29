@@ -22,6 +22,9 @@ import type {
   TransferItem,
   TransferTask,
   UpdateInfo,
+  WorkspaceCommand,
+  WorkspaceCommandAck,
+  WorkspaceSnapshot,
 } from '../types/models';
 
 interface WailsAppBindings {
@@ -89,6 +92,9 @@ interface WailsAppBindings {
     serverToServer: ServerToServerPolicy,
   ) => Promise<TransferTask[]>;
   PredictTransferRoute: (srcEndpoint: string, dstEndpoint: string) => Promise<RouteDecision>;
+  UpdateWorkspaceSnapshot?: (snap: WorkspaceSnapshot) => Promise<WorkspaceSnapshot>;
+  AckWorkspaceCommand?: (ack: WorkspaceCommandAck) => Promise<void>;
+  ReportWindowFocus?: () => Promise<void>;
 }
 
 declare global {
@@ -201,6 +207,18 @@ export const api = {
   ) => app().ExecuteSyncPlan(leftEndpoint, leftDir, rightEndpoint, rightDir, direction, entries, preferSnapshotDownload, serverToServer),
   predictTransferRoute: (srcEndpoint: string, dstEndpoint: string) =>
     app().PredictTransferRoute(srcEndpoint, dstEndpoint),
+  updateWorkspaceSnapshot: (snap: WorkspaceSnapshot) => {
+    const b = window.go?.main?.App;
+    return b?.UpdateWorkspaceSnapshot ? b.UpdateWorkspaceSnapshot(snap) : Promise.resolve(snap);
+  },
+  ackWorkspaceCommand: (ack: WorkspaceCommandAck) => {
+    const b = window.go?.main?.App;
+    return b?.AckWorkspaceCommand ? b.AckWorkspaceCommand(ack) : Promise.resolve();
+  },
+  reportWindowFocus: () => {
+    const b = window.go?.main?.App;
+    return b?.ReportWindowFocus ? b.ReportWindowFocus() : Promise.resolve();
+  },
 
   onTransferProgress: (cb: (ev: ProgressEvent) => void): (() => void) => {
     if (!window.runtime?.EventsOn) {
@@ -240,6 +258,14 @@ export const api = {
     }
     return window.runtime.EventsOn('site:reconnected', (data: unknown) => {
       cb(data as ReconnectEvent);
+    });
+  },
+  onWorkspaceCommand: (cb: (cmd: WorkspaceCommand) => void): (() => void) => {
+    if (!window.runtime?.EventsOn) {
+      return () => {};
+    }
+    return window.runtime.EventsOn('workspace:command', (data: unknown) => {
+      cb(data as WorkspaceCommand);
     });
   },
 };

@@ -28,18 +28,20 @@ const (
 	dialTimeout        = 300 * time.Millisecond
 	writeTimeout       = 2 * time.Second
 	staleSocketMinAge  = 2 * time.Second
-	maxScannerLineSize = 256 * 1024
+	maxScannerLineSize = 16 * 1024 * 1024
 )
 
-// Handlers defines the callbacks invoked by Hub when peer SuoX windows send
-// events or control RPCs.
+// Handlers defines the callbacks invoked by Hub when peer SuoX windows or
+// authenticated local Agent clients send events or control RPCs.
 type Handlers struct {
-	RunningTasks   func() map[string]transfer.ProgressEvent
-	PauseTask      func(taskID string) (handled bool, err error)
-	CancelTask     func(taskID string) (handled bool, err error)
-	OnProgress     func(ev transfer.ProgressEvent)
-	OnTasksChanged func()
-	OnPeerLost     func()
+	RunningTasks    func() map[string]transfer.ProgressEvent
+	PauseTask       func(taskID string) (handled bool, err error)
+	CancelTask      func(taskID string) (handled bool, err error)
+	OnProgress      func(ev transfer.ProgressEvent)
+	OnTasksChanged  func()
+	OnPeerLost      func()
+	OnOwnerChanged  func(isOwner bool)
+	HandleCustomRPC func(ctx context.Context, method string, payload json.RawMessage, peer PeerIdentity) (result any, errCode string, err error)
 }
 
 type wireMessage struct {
@@ -49,31 +51,44 @@ type wireMessage struct {
 	Progress   *transfer.ProgressEvent `json:"progress,omitempty"`
 	Method     string                  `json:"method,omitempty"`
 	TaskID     string                  `json:"taskId,omitempty"`
+	Payload    json.RawMessage         `json:"payload,omitempty"`
 }
 
 type rpcResponse struct {
 	OK           bool                              `json:"ok"`
 	Handled      bool                              `json:"handled,omitempty"`
+	ErrorCode    string                            `json:"errorCode,omitempty"`
 	Error        string                            `json:"error,omitempty"`
 	RunningTasks map[string]transfer.ProgressEvent `json:"runningTasks,omitempty"`
+	Result       json.RawMessage                   `json:"result,omitempty"`
 }
 
 // Hub coordinates multi-window task visibility, real-time progress streaming,
-// and remote pause/cancel control between sibling SuoX processes sharing the
-// same configuration directory.
+// Backend Control Owner election, window focus routing, and authenticated
+// control RPCs between sibling SuoX processes and local Agent bridges.
 type Hub struct {
-	id       string
-	ipcDir   string
-	sockName string
-	sockPath string
-	listener net.Listener
-	handlers Handlers
+	id         string
+	startNonce string
+	ipcDir     string
+	sockName   string
+	sockPath   string
+	listener   net.Listener
+	handlers   Handlers
+
+	isOwner       atomic.Bool
+	localFocusSeq atomic.Uint64
+	stopCh        chan struct{}
 
 	closed atomic.Bool
 	mu     sync.Mutex
 	peers  map[string]*peerSender
 	conns  map[net.Conn]struct{}
-	wg     sync.WaitGroup
+
+	winMu        sync.Mutex
+	windows      map[string]*registeredWindow
+	focusCounter uint64
+
+	wg sync.WaitGroup
 }
 
 type peerSender struct {
@@ -130,18 +145,28 @@ func Start(appDir string, handlers Handlers) (*Hub, error) {
 	_ = os.Chmod(sockPath, 0o600)
 
 	h := &Hub{
-		id:       id,
-		ipcDir:   ipcDir,
-		sockName: sockName,
-		sockPath: sockPath,
-		listener: ln,
-		handlers: handlers,
-		peers:    make(map[string]*peerSender),
-		conns:    make(map[net.Conn]struct{}),
+		id:         id,
+		startNonce: strings.ReplaceAll(uuid.NewString(), "-", ""),
+		ipcDir:     ipcDir,
+		sockName:   sockName,
+		sockPath:   sockPath,
+		listener:   ln,
+		handlers:   handlers,
+		stopCh:     make(chan struct{}),
+		peers:      make(map[string]*peerSender),
+		conns:      make(map[net.Conn]struct{}),
+		windows:    make(map[string]*registeredWindow),
 	}
 
 	h.wg.Add(1)
 	go h.acceptLoop()
+
+	if !h.TryClaimOwner() {
+		go h.sendWindowHeartbeatToOwner()
+	}
+
+	h.wg.Add(1)
+	go h.ownerMaintenanceLoop()
 
 	h.discoverPeers(true)
 	return h, nil
@@ -158,6 +183,8 @@ func (h *Hub) Close() error {
 	if h == nil || !h.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	close(h.stopCh)
+	h.releaseOwnerFile()
 	_ = h.listener.Close()
 
 	h.mu.Lock()
@@ -458,6 +485,12 @@ func (h *Hub) acceptLoop() {
 
 func (h *Hub) handleConn(conn net.Conn) {
 	defer h.wg.Done()
+	peer, err := verifyPeerCred(conn)
+	if err != nil {
+		_ = conn.Close()
+		return
+	}
+
 	h.mu.Lock()
 	if h.closed.Load() {
 		h.mu.Unlock()
@@ -490,7 +523,7 @@ func (h *Hub) handleConn(conn net.Conn) {
 		}
 		switch msg.Kind {
 		case "rpc":
-			h.handleRPC(conn, msg)
+			h.handleRPC(conn, msg, peer)
 			return
 		case "hello":
 			isEventStream = true
@@ -525,6 +558,9 @@ func (h *Hub) handleConn(conn net.Conn) {
 			if probe, err := net.DialTimeout("unix", peerPath, 150*time.Millisecond); err != nil {
 				maybeCleanupStaleSocket(peerPath, err, true)
 				h.removePeer(remoteSockName, nil)
+				if !h.isOwner.Load() {
+					h.TryClaimOwner()
+				}
 				if h.handlers.OnPeerLost != nil {
 					h.handlers.OnPeerLost()
 				}
@@ -535,9 +571,35 @@ func (h *Hub) handleConn(conn net.Conn) {
 	}
 }
 
-func (h *Hub) handleRPC(conn net.Conn, msg wireMessage) {
+func (h *Hub) handleRPC(conn net.Conn, msg wireMessage, peer PeerIdentity) {
 	var resp rpcResponse
 	switch msg.Method {
+	case "ping_owner":
+		if !h.isOwner.Load() {
+			resp.ErrorCode = "not_owner"
+			resp.Error = "this window is not the control owner"
+		} else {
+			if raw, err := json.Marshal(h.myOwnerRecord()); err == nil {
+				resp.OK = true
+				resp.Result = raw
+			} else {
+				resp.ErrorCode = "encode_error"
+				resp.Error = err.Error()
+			}
+		}
+	case "window_heartbeat":
+		var hb windowHeartbeatPayload
+		if err := json.Unmarshal(msg.Payload, &hb); err != nil {
+			resp.ErrorCode = "invalid_request"
+			resp.Error = err.Error()
+		} else {
+			var sockPath string
+			if isValidSocketName(hb.SocketName) {
+				sockPath = filepath.Join(h.ipcDir, hb.SocketName)
+			}
+			h.recordWindowHeartbeat(hb, sockPath)
+			resp.OK = true
+		}
 	case "running_tasks":
 		resp.OK = true
 		if h.handlers.RunningTasks != nil {
@@ -568,7 +630,28 @@ func (h *Hub) handleRPC(conn net.Conn, msg wireMessage) {
 			}
 		}
 	default:
-		resp.Error = "unknown rpc method: " + msg.Method
+		if h.handlers.HandleCustomRPC != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			res, errCode, err := h.handlers.HandleCustomRPC(ctx, msg.Method, msg.Payload, peer)
+			cancel()
+			if err != nil {
+				resp.ErrorCode = errCode
+				if resp.ErrorCode == "" {
+					resp.ErrorCode = "rpc_error"
+				}
+				resp.Error = err.Error()
+			} else {
+				resp.OK = true
+				if res != nil {
+					if raw, merr := json.Marshal(res); merr == nil {
+						resp.Result = raw
+					}
+				}
+			}
+		} else {
+			resp.ErrorCode = "unknown_method"
+			resp.Error = "unknown rpc method: " + msg.Method
+		}
 	}
 
 	line, err := encodeLine(resp)

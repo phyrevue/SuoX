@@ -34,6 +34,10 @@ import {
   sanitizeMarkdownUrl,
 } from '../src/utils/liveViewMarkdown.ts';
 import {
+  WorkspaceCommandDeduper,
+  buildWorkspaceSnapshot,
+} from '../src/state/workspaceStore.ts';
+import {
   applyArchiveExtension,
   defaultArchiveBaseName,
   parseArchiveName,
@@ -419,4 +423,41 @@ test('markdown live view sanitizes URLs, parses frontmatter, and protects active
   assert.equal(flushed.displayed, 'v3');
   assert.equal(flushed.pending, null);
   assert.equal(flushed.pendingCount, 0);
+});
+
+test('workspace store builds snapshots and deduplicates repeated command IDs', () => {
+  const snap = buildWorkspaceSnapshot({
+    revision: 7,
+    activeSide: 'left',
+    leftActiveId: 'l1',
+    rightActiveId: 'r1',
+    leftTabs: [
+      {
+        id: 'l1',
+        title: 'Local',
+        endpointId: 'local',
+        path: '/tmp',
+        history: ['/tmp'],
+        historyIndex: 0,
+        entries: [],
+        loading: false,
+        showHidden: false,
+        filter: '',
+        sortBy: 'name',
+        sortAsc: true,
+        selectedPaths: ['/tmp/a.md'],
+        focusedIndex: 0,
+      },
+    ],
+    rightTabs: [],
+    liveView: null,
+  });
+  assert.equal(snap.revision, 7);
+  assert.equal(snap.leftTabs[0].selectedPaths[0], '/tmp/a.md');
+  assert.equal(snap.liveView, undefined);
+
+  const deduper = new WorkspaceCommandDeduper();
+  assert.equal(deduper.has('cmd-1'), false);
+  deduper.mark('cmd-1');
+  assert.equal(deduper.has('cmd-1'), true);
 });

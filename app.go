@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"suox/internal/core/transfer"
 	"suox/internal/core/update"
 	"suox/internal/core/vfs"
+	"suox/internal/core/workspace"
 )
 
 const (
@@ -38,6 +40,7 @@ type App struct {
 	localFS      *vfs.LocalFS
 	queue        *transfer.Queue
 	ipc          *ipc.Hub
+	wsBridge     *workspace.Bridge
 	s2sProvider  *transfer.PoolS2SProvider
 	editMgr      *edit.Manager
 	updater      *update.Service
@@ -178,6 +181,9 @@ func (a *App) startupWithStorage(ctx context.Context, appDir, dbPath string) {
 	})
 	a.s2sProvider = transfer.NewPoolS2SProvider(a.pool, a.db, a.creds.Get)
 	a.queue.SetS2SProvider(a.s2sProvider)
+	a.wsBridge = workspace.NewBridge("", func(eventName string, payload any) {
+		a.emitEvent(eventName, payload)
+	})
 
 	if hub, err := ipc.Start(appDir, ipc.Handlers{
 		RunningTasks: a.queue.RunningSnapshots,
@@ -200,8 +206,12 @@ func (a *App) startupWithStorage(ctx context.Context, appDir, dbPath string) {
 			a.emitEvent("transfer:sync")
 		},
 		OnPeerLost: a.handlePeerLost,
+		HandleCustomRPC: func(ctx context.Context, method string, payload json.RawMessage, peer ipc.PeerIdentity) (any, string, error) {
+			return a.handleCustomIPCRPC(ctx, method, payload, peer)
+		},
 	}); err == nil {
 		a.ipc = hub
+		a.wsBridge.SetWindowID(hub.ID())
 		a.queue.SetExternalRunningProvider(func() map[string]transfer.ProgressEvent {
 			qctx, cancel := context.WithTimeout(context.Background(), ipcQueryTimeout)
 			defer cancel()

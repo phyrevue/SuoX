@@ -18,6 +18,11 @@ import { moveTabBetweenPanes } from './utils/tabOrder';
 import { COMPLETED_STATES, STOPPED_STATES } from './constants/states';
 import { FILE_ROW_HEIGHT } from './constants/ui';
 import { transferStore } from './state/transferStore';
+import {
+  WorkspaceCommandDeduper,
+  buildWorkspaceSnapshot,
+  isValidWorkspaceCommand,
+} from './state/workspaceStore';
 import type {
   ConflictPolicy,
   EditSessionInfo,
@@ -1353,6 +1358,268 @@ export const App: React.FC = () => {
   const handleRemoveLocalBookmark = useCallback((path: string) => {
     setLocalBookmarks((prev) => prev.filter((p) => p !== path));
   }, []);
+
+  // Go <-> React Workspace Bridge (Phase 3): push revisioned snapshots, report focus,
+  // and execute serialized Agent UI commands with idempotent acks.
+  const wsRevisionRef = useRef(0);
+  const wsDeduperRef = useRef<WorkspaceCommandDeduper | null>(null);
+  if (wsDeduperRef.current === null) {
+    wsDeduperRef.current = new WorkspaceCommandDeduper();
+  }
+  const latestWorkspaceSnapshotRef = useRef(
+    buildWorkspaceSnapshot({
+      revision: 0,
+      activeSide,
+      leftActiveId,
+      rightActiveId,
+      leftTabs,
+      rightTabs,
+      liveView: liveViewModal,
+    }),
+  );
+
+  useEffect(() => {
+    wsRevisionRef.current += 1;
+    const snap = buildWorkspaceSnapshot({
+      revision: wsRevisionRef.current,
+      activeSide,
+      leftActiveId,
+      rightActiveId,
+      leftTabs,
+      rightTabs,
+      liveView: liveViewModal,
+    });
+    latestWorkspaceSnapshotRef.current = snap;
+    void api.updateWorkspaceSnapshot(snap);
+  }, [activeSide, leftActiveId, rightActiveId, leftTabs, rightTabs, liveViewModal]);
+
+  useEffect(() => {
+    void api.reportWindowFocus();
+    const onFocus = () => void api.reportWindowFocus();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
+  useEffect(() => {
+    return api.onWorkspaceCommand((rawCmd) => {
+      if (!isValidWorkspaceCommand(rawCmd)) return;
+      const deduper = wsDeduperRef.current!;
+      if (deduper.has(rawCmd.commandId)) {
+        void api.ackWorkspaceCommand({
+          commandId: rawCmd.commandId,
+          ok: true,
+          revision: latestWorkspaceSnapshotRef.current.revision,
+          snapshot: latestWorkspaceSnapshotRef.current,
+        });
+        return;
+      }
+      deduper.mark(rawCmd.commandId);
+
+      const fail = (errorCode: string, error: string) => {
+        void api.ackWorkspaceCommand({
+          commandId: rawCmd.commandId,
+          ok: false,
+          revision: latestWorkspaceSnapshotRef.current.revision,
+          errorCode,
+          error,
+        });
+      };
+
+      const finish = (nextSnap: typeof latestWorkspaceSnapshotRef.current) => {
+        latestWorkspaceSnapshotRef.current = nextSnap;
+        void api.ackWorkspaceCommand({
+          commandId: rawCmd.commandId,
+          ok: true,
+          revision: nextSnap.revision,
+          snapshot: nextSnap,
+        });
+      };
+
+      const side: 'left' | 'right' =
+        rawCmd.side === 'left' || rawCmd.side === 'right' ? rawCmd.side : activeSide;
+      const snapNow = tabsRef.current;
+      const curList = side === 'left' ? snapNow.leftTabs : snapNow.rightTabs;
+      const curActiveId = side === 'left' ? snapNow.leftActiveId : snapNow.rightActiveId;
+      const targetTab =
+        (rawCmd.tabId ? curList.find((x) => x.id === rawCmd.tabId) : undefined) ??
+        curList.find((x) => x.id === curActiveId) ??
+        curList[0];
+
+      const makeNextSnap = (overrides?: Partial<{
+        activeSide: 'left' | 'right';
+        leftActiveId: string;
+        rightActiveId: string;
+        leftTabs: PaneTab[];
+        rightTabs: PaneTab[];
+        liveView: { tab: PaneTab; entry: Entry } | null;
+      }>) => {
+        wsRevisionRef.current += 1;
+        return buildWorkspaceSnapshot({
+          revision: wsRevisionRef.current,
+          activeSide: overrides?.activeSide ?? activeSide,
+          leftActiveId: overrides?.leftActiveId ?? snapNow.leftActiveId,
+          rightActiveId: overrides?.rightActiveId ?? snapNow.rightActiveId,
+          leftTabs: overrides?.leftTabs ?? snapNow.leftTabs,
+          rightTabs: overrides?.rightTabs ?? snapNow.rightTabs,
+          liveView: overrides && 'liveView' in overrides ? (overrides.liveView ?? null) : liveViewModal,
+        });
+      };
+
+      switch (rawCmd.action) {
+        case 'focus_pane': {
+          setActiveSide(side);
+          finish(makeNextSnap({ activeSide: side }));
+          return;
+        }
+        case 'navigate_pane': {
+          if (!targetTab || !rawCmd.path) {
+            fail('invalid_request', 'navigate_pane requires an active tab and path');
+            return;
+          }
+          setActiveSide(side);
+          void navigateWithSync(side, targetTab.id, rawCmd.path);
+          const updatedList = curList.map((x) =>
+            x.id === targetTab.id ? { ...x, path: rawCmd.path! } : x,
+          );
+          finish(
+            makeNextSnap({
+              activeSide: side,
+              leftTabs: side === 'left' ? updatedList : snapNow.leftTabs,
+              rightTabs: side === 'right' ? updatedList : snapNow.rightTabs,
+            }),
+          );
+          return;
+        }
+        case 'open_tab': {
+          setActiveSide(side);
+          if (rawCmd.siteId || (rawCmd.endpointId && rawCmd.endpointId.startsWith('sftp:'))) {
+            const siteId = rawCmd.siteId || rawCmd.endpointId!.slice(5);
+            const site = sitesRef.current.find((s) => s.id === siteId);
+            if (!site) {
+              fail('site_not_found', `site ${siteId} not found`);
+              return;
+            }
+            const nextSite = rawCmd.path ? { ...site, defaultRemoteDir: rawCmd.path } : site;
+            void connectSiteInSide(nextSite, side);
+            finish(makeNextSnap({ activeSide: side }));
+            return;
+          }
+          const targetPath = rawCmd.path || uiRef.current.homeDir || '/';
+          const nt = makeLocalTab(targetPath);
+          const nextList = [...curList, nt];
+          if (side === 'left') {
+            setLeftTabs(nextList);
+            setLeftActiveId(nt.id);
+          } else {
+            setRightTabs(nextList);
+            setRightActiveId(nt.id);
+          }
+          void loadDirectory(side, nt.id, 'local', targetPath, false);
+          finish(
+            makeNextSnap({
+              activeSide: side,
+              leftTabs: side === 'left' ? nextList : snapNow.leftTabs,
+              rightTabs: side === 'right' ? nextList : snapNow.rightTabs,
+              leftActiveId: side === 'left' ? nt.id : snapNow.leftActiveId,
+              rightActiveId: side === 'right' ? nt.id : snapNow.rightActiveId,
+            }),
+          );
+          return;
+        }
+        case 'close_tab': {
+          if (!targetTab) {
+            fail('invalid_request', 'no tab to close');
+            return;
+          }
+          if (curList.length <= 1) {
+            fail('cannot_close_last_tab', 'cannot close the last remaining tab in a pane');
+            return;
+          }
+          handleCloseTab(side, targetTab.id);
+          const idx = curList.findIndex((x) => x.id === targetTab.id);
+          const nextList = curList.filter((x) => x.id !== targetTab.id);
+          const nextActiveId =
+            curActiveId === targetTab.id ? nextList[Math.min(idx, nextList.length - 1)].id : curActiveId;
+          finish(
+            makeNextSnap({
+              leftTabs: side === 'left' ? nextList : snapNow.leftTabs,
+              rightTabs: side === 'right' ? nextList : snapNow.rightTabs,
+              leftActiveId: side === 'left' ? nextActiveId : snapNow.leftActiveId,
+              rightActiveId: side === 'right' ? nextActiveId : snapNow.rightActiveId,
+            }),
+          );
+          return;
+        }
+        case 'select_paths': {
+          if (!targetTab) {
+            fail('invalid_request', 'no active tab');
+            return;
+          }
+          const paths = Array.isArray(rawCmd.paths) ? rawCmd.paths : [];
+          updateTab(side, targetTab.id, (cur) => ({
+            ...cur,
+            selectedPaths: paths,
+            focusedIndex: paths.length > 0 ? 0 : -1,
+          }));
+          const nextList = curList.map((x) =>
+            x.id === targetTab.id ? { ...x, selectedPaths: paths } : x,
+          );
+          finish(
+            makeNextSnap({
+              leftTabs: side === 'left' ? nextList : snapNow.leftTabs,
+              rightTabs: side === 'right' ? nextList : snapNow.rightTabs,
+            }),
+          );
+          return;
+        }
+        case 'open_live_view': {
+          if (!rawCmd.path) {
+            fail('invalid_request', 'open_live_view requires path');
+            return;
+          }
+          const epId = rawCmd.endpointId || targetTab?.endpointId || 'local';
+          const matchedTab =
+            [...snapNow.leftTabs, ...snapNow.rightTabs].find((x) => x.endpointId === epId) ??
+            targetTab ??
+            makeLocalTab(uiRef.current.homeDir);
+          const syntheticTab: PaneTab =
+            matchedTab.endpointId === epId
+              ? matchedTab
+              : {
+                  ...matchedTab,
+                  endpointId: epId,
+                  title:
+                    epId === 'local'
+                      ? uiRef.current.t('localTabTitle')
+                      : sitesRef.current.find((s) => `sftp:${s.id}` === epId)?.name ?? epId,
+                };
+          const cleaned = rawCmd.path.replace(/\/+$/, '');
+          const baseName = cleaned.slice(cleaned.lastIndexOf('/') + 1) || cleaned;
+          const existingEntry = syntheticTab.entries.find((e) => e.path === rawCmd.path);
+          const liveEntry: Entry = existingEntry ?? {
+            name: baseName,
+            path: rawCmd.path,
+            isDir: false,
+            isSymlink: false,
+            size: 0,
+            mode: 0o644,
+            modTimeUnix: 0,
+          };
+          const nextLive = { tab: syntheticTab, entry: liveEntry };
+          setLiveViewModal(nextLive);
+          finish(makeNextSnap({ liveView: nextLive }));
+          return;
+        }
+        case 'close_live_view': {
+          setLiveViewModal(null);
+          finish(makeNextSnap({ liveView: null }));
+          return;
+        }
+        default:
+          fail('invalid_action', `unsupported workspace action: ${rawCmd.action}`);
+      }
+    });
+  }, [activeSide, connectSiteInSide, handleCloseTab, liveViewModal, loadDirectory, navigateWithSync, updateTab]);
 
   const isLight = theme === 'light';
 
