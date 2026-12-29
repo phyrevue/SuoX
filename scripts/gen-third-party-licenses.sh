@@ -78,47 +78,98 @@ node -e '
   const fs = require("fs");
   const path = require("path");
   const [root, outFile] = process.argv.slice(1);
-  const nodeModules = path.join(root, "frontend", "node_modules");
-  const pkgJson = JSON.parse(fs.readFileSync(path.join(root, "frontend", "package.json"), "utf8"));
+  const frontendDir = path.join(root, "frontend");
+  const pkgJson = JSON.parse(fs.readFileSync(path.join(frontendDir, "package.json"), "utf8"));
 
-  const queue = Object.keys(pkgJson.dependencies || {});
+  const resolvePkgDir = (name, fromDir) => {
+    let cur = fromDir;
+    while (true) {
+      const candidate = path.join(cur, "node_modules", name);
+      if (fs.existsSync(path.join(candidate, "package.json"))) return candidate;
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    return null;
+  };
+
+  const queue = Object.keys(pkgJson.dependencies || {}).map((name) => ({ name, fromDir: frontendDir }));
   if (pkgJson.devDependencies?.tailwindcss) {
-    queue.push("tailwindcss");
+    queue.push({ name: "tailwindcss", fromDir: frontendDir });
   }
 
   const visited = new Set();
   const ordered = [];
   while (queue.length > 0) {
-    const name = queue.shift();
-    if (visited.has(name)) continue;
-    visited.add(name);
-    const dir = path.join(nodeModules, name);
-    const metaPath = path.join(dir, "package.json");
-    if (!fs.existsSync(metaPath)) {
-      throw new Error(`missing frontend package ${name} in frontend/node_modules (run npm ci)`);
+    const { name, fromDir } = queue.shift();
+    const dir = resolvePkgDir(name, fromDir);
+    if (!dir) {
+      throw new Error(`missing frontend package ${name} from ${fromDir} (run npm ci)`);
     }
-    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    ordered.push({ name: meta.name || name, version: meta.version || "", dir });
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    const pkgName = meta.name || name;
+    const pkgVer = meta.version || "";
+    const key = `${pkgName}@${pkgVer}`;
+    if (visited.has(key)) continue;
+    visited.add(key);
+    ordered.push({ name: pkgName, version: pkgVer, dir, meta });
     for (const dep of Object.keys(meta.dependencies || {})) {
-      if (!visited.has(dep)) queue.push(dep);
+      queue.push({ name: dep, fromDir: dir });
     }
   }
+  ordered.sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`));
+
+  const formatAuthor = (author) => {
+    if (!author) return "";
+    if (typeof author === "string") return author;
+    if (typeof author === "object") {
+      return [author.name, author.email ? `<${author.email}>` : "", author.url ? `(${author.url})` : ""]
+        .filter(Boolean)
+        .join(" ");
+    }
+    return "";
+  };
+
+  const formatLicenseMeta = (meta) => {
+    if (typeof meta.license === "string" && meta.license.trim()) return meta.license.trim();
+    if (meta.license && typeof meta.license === "object" && meta.license.type) return String(meta.license.type);
+    if (Array.isArray(meta.licenses) && meta.licenses.length > 0) {
+      return meta.licenses
+        .map((l) => (typeof l === "string" ? l : l?.type || l?.url || ""))
+        .filter(Boolean)
+        .join(", ");
+    }
+    return "";
+  };
 
   let out = "";
   for (const item of ordered) {
     const entries = fs.readdirSync(item.dir)
       .filter((f) => /^(LICENSE|LICENCE|COPYING|NOTICE)(\.|$)/i.test(f))
       .sort();
-    if (entries.length === 0) {
-      throw new Error(`no license file found for frontend package ${item.name} in ${item.dir}`);
-    }
     out += "========================================================================\n";
     out += `${item.name} ${item.version}\n`;
     out += "========================================================================\n";
-    for (const f of entries) {
-      out += `\n--- ${f} ---\n`;
-      out += fs.readFileSync(path.join(item.dir, f), "utf8").trimEnd() + "\n\n";
+    if (entries.length > 0) {
+      for (const f of entries) {
+        out += `\n--- ${f} ---\n`;
+        out += fs.readFileSync(path.join(item.dir, f), "utf8").trimEnd() + "\n\n";
+      }
+      continue;
     }
+
+    const declaredLicense = formatLicenseMeta(item.meta);
+    if (!declaredLicense) {
+      throw new Error(`no license file or package.json license metadata found for frontend package ${item.name} in ${item.dir}`);
+    }
+    out += "\n--- package.json license metadata ---\n";
+    out += `License: ${declaredLicense}\n`;
+    const author = formatAuthor(item.meta.author);
+    if (author) out += `Author: ${author}\n`;
+    const repo = typeof item.meta.repository === "string" ? item.meta.repository : item.meta.repository?.url;
+    if (repo) out += `Repository: ${repo}\n`;
+    if (item.meta.homepage) out += `Homepage: ${item.meta.homepage}\n`;
+    out += "\n";
   }
   fs.appendFileSync(outFile, out);
 ' "$ROOT_DIR" "$TMP_FILE"
