@@ -8,12 +8,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"suox/internal/core/auth"
 	"suox/internal/core/edit"
+	"suox/internal/core/ipc"
 	sshpool "suox/internal/core/ssh"
 	"suox/internal/core/store"
 	syncdiff "suox/internal/core/sync"
@@ -22,23 +25,51 @@ import (
 	"suox/internal/core/vfs"
 )
 
+const (
+	ipcQueryTimeout   = 500 * time.Millisecond
+	ipcControlTimeout = 25 * time.Second
+)
+
 type App struct {
-	ctx         context.Context
-	db          *store.DB
-	creds       *auth.CredentialStore
-	pool        *sshpool.Pool
-	localFS     *vfs.LocalFS
-	queue       *transfer.Queue
-	s2sProvider *transfer.PoolS2SProvider
-	editMgr     *edit.Manager
-	updater     *update.Service
-	initErr     error
+	ctx          context.Context
+	db           *store.DB
+	creds        *auth.CredentialStore
+	pool         *sshpool.Pool
+	localFS      *vfs.LocalFS
+	queue        *transfer.Queue
+	ipc          *ipc.Hub
+	s2sProvider  *transfer.PoolS2SProvider
+	editMgr      *edit.Manager
+	updater      *update.Service
+	initErr      error
+	eventSink    func(eventName string, data any)
+	shuttingDown atomic.Bool
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
 }
 
 func NewApp() *App {
 	return &App{
-		localFS: vfs.NewLocalFS(),
-		updater: update.New(appVersion),
+		localFS:    vfs.NewLocalFS(),
+		updater:    update.New(appVersion),
+		shutdownCh: make(chan struct{}),
+	}
+}
+
+func (a *App) emitEvent(eventName string, data ...any) {
+	if a.shuttingDown.Load() {
+		return
+	}
+	if a.eventSink != nil {
+		var payload any
+		if len(data) > 0 {
+			payload = data[0]
+		}
+		a.eventSink(eventName, payload)
+		return
+	}
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, eventName, data...)
 	}
 }
 
@@ -117,14 +148,17 @@ func migrateLegacyFilesIntoDir(legacyDir, newDir string) {
 }
 
 func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
-
 	cfgDir, err := os.UserConfigDir()
 	if err != nil || cfgDir == "" {
 		home, _ := os.UserHomeDir()
 		cfgDir = filepath.Join(home, ".config")
 	}
 	appDir, dbPath := resolveAndMigrateAppStorage(cfgDir)
+	a.startupWithStorage(ctx, appDir, dbPath)
+}
+
+func (a *App) startupWithStorage(ctx context.Context, appDir, dbPath string) {
+	a.ctx = ctx
 	_ = os.MkdirAll(appDir, 0o700)
 
 	db, err := store.Open(dbPath)
@@ -137,23 +171,71 @@ func (a *App) startup(ctx context.Context) {
 	kh := sshpool.NewKnownHostsManager("")
 	a.pool = sshpool.NewPool(a.creds, kh)
 	a.queue = transfer.NewQueue(a.db, a.resolveEndpoint, func(ev transfer.ProgressEvent) {
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "transfer:progress", ev)
+		a.emitEvent("transfer:progress", ev)
+		if a.ipc != nil {
+			a.ipc.BroadcastProgress(ev)
 		}
 	})
 	a.s2sProvider = transfer.NewPoolS2SProvider(a.pool, a.db, a.creds.Get)
 	a.queue.SetS2SProvider(a.s2sProvider)
+
+	if hub, err := ipc.Start(appDir, ipc.Handlers{
+		RunningTasks: a.queue.RunningSnapshots,
+		PauseTask: func(taskID string) (bool, error) {
+			if !a.queue.IsRunning(taskID) {
+				return false, nil
+			}
+			return true, a.queue.PauseTask(taskID)
+		},
+		CancelTask: func(taskID string) (bool, error) {
+			if !a.queue.IsRunning(taskID) {
+				return false, nil
+			}
+			return true, a.queue.CancelTask(taskID)
+		},
+		OnProgress: func(ev transfer.ProgressEvent) {
+			a.emitEvent("transfer:progress", ev)
+		},
+		OnTasksChanged: func() {
+			a.emitEvent("transfer:sync")
+		},
+		OnPeerLost: a.handlePeerLost,
+	}); err == nil {
+		a.ipc = hub
+		a.queue.SetExternalRunningProvider(func() map[string]transfer.ProgressEvent {
+			qctx, cancel := context.WithTimeout(context.Background(), ipcQueryTimeout)
+			defer cancel()
+			return hub.ExternalRunningTasks(qctx)
+		})
+	}
+
 	_ = a.queue.ReconcileStaleTasksOnStartup()
 	a.editMgr = edit.NewManager("", a.resolveEndpoint, func(ev edit.EditEvent) {
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "edit:event", ev)
-		}
+		a.emitEvent("edit:event", ev)
 	})
 	go func() {
 		a.editMgr.PruneStaleCache(edit.DefaultCacheMaxAge, edit.DefaultCacheMaxBytes)
 	}()
 	a.pool.SetOnDisconnect(a.handleSiteDisconnected)
 	a.pool.SetOnReconnect(a.handleSiteReconnected)
+}
+
+func (a *App) handlePeerLost() {
+	if a.shuttingDown.Load() || a.queue == nil {
+		return
+	}
+	go func() {
+		select {
+		case <-time.After(150 * time.Millisecond):
+		case <-a.shutdownCh:
+			return
+		}
+		if a.shuttingDown.Load() || a.queue == nil || a.db == nil {
+			return
+		}
+		_ = a.queue.ReconcileStaleTasksOnStartup()
+		a.emitEvent("transfer:sync")
+	}()
 }
 
 func (a *App) handleSiteDisconnected(siteID string) {
@@ -163,9 +245,7 @@ func (a *App) handleSiteDisconnected(siteID string) {
 	if a.s2sProvider != nil {
 		a.s2sProvider.RevokePasswordSite(siteID)
 	}
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "site:disconnected", disconnectEvent{SiteID: siteID})
-	}
+	a.emitEvent("site:disconnected", disconnectEvent{SiteID: siteID})
 }
 
 func (a *App) handleSiteReconnected(siteID string) {
@@ -173,10 +253,11 @@ func (a *App) handleSiteReconnected(siteID string) {
 	if a.queue != nil {
 		resumed = a.queue.ResumeTasksForEndpoint("sftp:" + siteID)
 	}
-	a.recoverInterruptedEdits("sftp:" + siteID)
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "site:reconnected", reconnectEvent{SiteID: siteID, Resumed: resumed})
+	if resumed > 0 && a.ipc != nil {
+		a.ipc.BroadcastTasksChanged()
 	}
+	a.recoverInterruptedEdits("sftp:" + siteID)
+	a.emitEvent("site:reconnected", reconnectEvent{SiteID: siteID, Resumed: resumed})
 }
 
 func (a *App) domReady(ctx context.Context) {
@@ -186,11 +267,31 @@ func (a *App) domReady(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.shuttingDown.Store(true)
+	a.shutdownOnce.Do(func() {
+		if a.shutdownCh != nil {
+			close(a.shutdownCh)
+		}
+	})
 	if a.editMgr != nil {
 		a.editMgr.CloseAll()
 	}
+	var doneChans []chan struct{}
+	if a.queue != nil {
+		doneChans = a.queue.CancelAllForShutdown()
+		transfer.WaitDoneChannels(doneChans, 1*time.Second)
+	}
 	if a.pool != nil {
 		a.pool.CloseAll()
+	}
+	if len(doneChans) > 0 {
+		transfer.WaitDoneChannels(doneChans, 1500*time.Millisecond)
+	}
+	if a.ipc != nil {
+		if len(doneChans) > 0 {
+			a.ipc.BroadcastTasksChangedSync(300 * time.Millisecond)
+		}
+		_ = a.ipc.Close()
 	}
 	if a.db != nil {
 		_ = a.db.Close()
@@ -333,11 +434,7 @@ func (a *App) GetBootstrapInfo() BootstrapInfo {
 			info.Sites = sites
 		}
 		if tasks, err := a.db.ListTasks(); err == nil {
-			for i := range tasks {
-				if a.queue != nil {
-					tasks[i].Running = a.queue.IsRunning(tasks[i].ID)
-				}
-			}
+			a.decorateRunningTasks(tasks)
 			info.Tasks = tasks
 		}
 	}
@@ -611,7 +708,14 @@ func (a *App) EnqueueTransfer(req transfer.EnqueueRequest) (store.TransferTask, 
 			return store.TransferTask{}, err
 		}
 	}
-	return a.queue.Enqueue(a.ctx, req)
+	task, err := a.queue.Enqueue(a.ctx, req)
+	if err != nil {
+		return store.TransferTask{}, err
+	}
+	if a.ipc != nil {
+		a.ipc.BroadcastTasksChanged()
+	}
+	return task, nil
 }
 
 func (a *App) SetS2SMaxConcurrent(limit int) {
@@ -630,6 +734,50 @@ func (a *App) ChooseSnapshotDirectory(title string) (string, error) {
 	})
 }
 
+func applySnapshotToTask(t *store.TransferTask, ev transfer.ProgressEvent) {
+	if ev.State != "" && !ev.State.IsTerminal() && ev.State != store.StatePaused && ev.State != store.StateFailed {
+		t.State = ev.State
+	}
+	if ev.RouteMode != "" {
+		t.RouteMode = ev.RouteMode
+	}
+	if ev.TotalBytes > 0 {
+		t.TotalBytes = ev.TotalBytes
+	}
+	if ev.TransferredBytes > t.TransferredBytes {
+		t.TransferredBytes = ev.TransferredBytes
+	}
+}
+
+func (a *App) externalRunningTasks() map[string]transfer.ProgressEvent {
+	if a.ipc == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ipcQueryTimeout)
+	defer cancel()
+	return a.ipc.ExternalRunningTasks(ctx)
+}
+
+func (a *App) decorateRunningTasks(tasks []store.TransferTask) {
+	var local map[string]transfer.ProgressEvent
+	if a.queue != nil {
+		local = a.queue.RunningSnapshots()
+	}
+	remote := a.externalRunningTasks()
+	for i := range tasks {
+		id := tasks[i].ID
+		if ev, ok := local[id]; ok {
+			tasks[i].Running = true
+			applySnapshotToTask(&tasks[i], ev)
+			continue
+		}
+		if ev, ok := remote[id]; ok {
+			tasks[i].Running = true
+			applySnapshotToTask(&tasks[i], ev)
+		}
+	}
+}
+
 func (a *App) ListTasks() ([]store.TransferTask, error) {
 	if a.db == nil {
 		return nil, errors.New("database not initialized")
@@ -638,11 +786,7 @@ func (a *App) ListTasks() ([]store.TransferTask, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.queue != nil {
-		for i := range tasks {
-			tasks[i].Running = a.queue.IsRunning(tasks[i].ID)
-		}
-	}
+	a.decorateRunningTasks(tasks)
 	return tasks, nil
 }
 
@@ -657,35 +801,114 @@ func (a *App) PauseTask(taskID string) error {
 	if a.queue == nil {
 		return errors.New("transfer queue not initialized")
 	}
-	return a.queue.PauseTask(taskID)
+	if !a.queue.IsRunning(taskID) && a.ipc != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), ipcControlTimeout)
+		handled, err := a.ipc.PauseRemoteTask(ctx, taskID)
+		cancel()
+		if handled {
+			return err
+		}
+	}
+	if err := a.queue.PauseTask(taskID); err != nil {
+		return err
+	}
+	if a.ipc != nil {
+		a.ipc.BroadcastTasksChanged()
+	}
+	return nil
 }
 
 func (a *App) ResumeTask(taskID string) error {
-	if a.queue == nil {
+	if a.queue == nil || a.db == nil {
 		return errors.New("transfer queue not initialized")
 	}
-	return a.queue.ResumeTask(taskID)
+	if a.queue.IsRunning(taskID) {
+		return nil
+	}
+	if remote := a.externalRunningTasks(); remote != nil {
+		if _, activeElsewhere := remote[taskID]; activeElsewhere {
+			return nil
+		}
+	}
+	task, err := a.db.GetTask(taskID)
+	if err != nil {
+		return err
+	}
+	if task.State.IsTerminal() {
+		return fmt.Errorf("cannot resume task in terminal state %q", task.State)
+	}
+	if strings.HasPrefix(task.SrcEndpoint, "sftp:") {
+		if _, _, err := a.resolveEndpointAutoReconnect(a.ctx, task.SrcEndpoint); err != nil {
+			return err
+		}
+	}
+	if strings.HasPrefix(task.DstEndpoint, "sftp:") && task.DstEndpoint != task.SrcEndpoint {
+		if _, _, err := a.resolveEndpointAutoReconnect(a.ctx, task.DstEndpoint); err != nil {
+			return err
+		}
+	}
+	if err := a.queue.ResumeTask(taskID); err != nil {
+		return err
+	}
+	if a.ipc != nil {
+		a.ipc.BroadcastTasksChanged()
+	}
+	return nil
 }
 
 func (a *App) CancelTask(taskID string) error {
 	if a.queue == nil {
 		return errors.New("transfer queue not initialized")
 	}
-	return a.queue.CancelTask(taskID)
+	if !a.queue.IsRunning(taskID) && a.ipc != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), ipcControlTimeout)
+		handled, err := a.ipc.CancelRemoteTask(ctx, taskID)
+		cancel()
+		if handled {
+			return err
+		}
+	}
+	if err := a.queue.CancelTask(taskID); err != nil {
+		return err
+	}
+	if a.ipc != nil {
+		a.ipc.BroadcastTasksChanged()
+	}
+	return nil
 }
 
 func (a *App) DeleteTask(taskID string) error {
 	if a.db == nil {
 		return errors.New("database not initialized")
 	}
-	return a.db.DeleteTask(taskID)
+	if a.queue != nil && a.queue.IsRunning(taskID) {
+		return errors.New("cannot delete a running task")
+	}
+	if remote := a.externalRunningTasks(); remote != nil {
+		if _, activeElsewhere := remote[taskID]; activeElsewhere {
+			return errors.New("cannot delete a task running in another window")
+		}
+	}
+	if err := a.db.DeleteTask(taskID); err != nil {
+		return err
+	}
+	if a.ipc != nil {
+		a.ipc.BroadcastTasksChanged()
+	}
+	return nil
 }
 
 func (a *App) ClearFinishedTasks() error {
 	if a.db == nil {
 		return errors.New("database not initialized")
 	}
-	return a.db.ClearFinishedTasks()
+	if err := a.db.ClearFinishedTasks(); err != nil {
+		return err
+	}
+	if a.ipc != nil {
+		a.ipc.BroadcastTasksChanged()
+	}
+	return nil
 }
 
 // recoverInterruptedEdits reconciles edit-upload residue in the background so
@@ -751,9 +974,15 @@ func (a *App) ExecuteSyncPlan(
 		r.ServerToServer = serverToServer
 		t, err := a.queue.Enqueue(a.ctx, r)
 		if err != nil {
+			if len(tasks) > 0 && a.ipc != nil {
+				a.ipc.BroadcastTasksChanged()
+			}
 			return tasks, err
 		}
 		tasks = append(tasks, t)
+	}
+	if len(tasks) > 0 && a.ipc != nil {
+		a.ipc.BroadcastTasksChanged()
 	}
 	return tasks, nil
 }

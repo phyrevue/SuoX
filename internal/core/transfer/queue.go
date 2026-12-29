@@ -326,9 +326,12 @@ type Queue struct {
 
 	mu               sync.Mutex
 	cancels          map[string]context.CancelFunc
+	starting         map[string]struct{}
 	reasons          map[string]store.ItemState // StatePaused or StateCanceled
 	doneChans        map[string]chan struct{}
+	lastProgress     map[string]ProgressEvent
 	autoResume       map[string]map[string]bool // endpointID -> set of taskIDs suspended on disconnect
+	externalRunning  func() map[string]ProgressEvent
 	s2sMaxConcurrent int
 	s2sInFlight      map[string]int
 	s2sWaiters       []*s2sWaiter
@@ -340,15 +343,93 @@ func NewQueue(db *store.DB, resolve FSResolver, onEvent func(ProgressEvent)) *Qu
 		db:               db,
 		resolve:          resolve,
 		cancels:          make(map[string]context.CancelFunc),
+		starting:         make(map[string]struct{}),
 		reasons:          make(map[string]store.ItemState),
 		doneChans:        make(map[string]chan struct{}),
+		lastProgress:     make(map[string]ProgressEvent),
 		autoResume:       make(map[string]map[string]bool),
 		s2sMaxConcurrent: DefaultS2SMaxConcurrent,
 		s2sInFlight:      make(map[string]int),
-		onEvent:          onEvent,
 	}
-	q.engine = NewEngine(db, resolve, onEvent)
+	dispatch := func(ev ProgressEvent) {
+		q.recordProgress(ev)
+		if onEvent != nil {
+			onEvent(ev)
+		}
+	}
+	q.onEvent = dispatch
+	q.engine = NewEngine(db, resolve, dispatch)
 	return q
+}
+
+// SetExternalRunningProvider registers a callback returning live tasks owned by
+// other SuoX processes so startup reconciliation and auto-resume never pause or
+// hijack tasks actively running in sibling windows.
+func (q *Queue) SetExternalRunningProvider(fn func() map[string]ProgressEvent) {
+	q.mu.Lock()
+	q.externalRunning = fn
+	q.mu.Unlock()
+}
+
+func (q *Queue) externalRunningTasks() map[string]ProgressEvent {
+	q.mu.Lock()
+	fn := q.externalRunning
+	q.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
+}
+
+func (q *Queue) recordProgress(ev ProgressEvent) {
+	if ev.TaskID == "" {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	_, running := q.cancels[ev.TaskID]
+	_, starting := q.starting[ev.TaskID]
+	if !running && !starting {
+		return
+	}
+	if ev.State.IsTerminal() || ev.State == store.StatePaused || ev.State == store.StateFailed {
+		delete(q.lastProgress, ev.TaskID)
+		return
+	}
+	prev := q.lastProgress[ev.TaskID]
+	if ev.RouteMode == "" {
+		ev.RouteMode = prev.RouteMode
+	}
+	if ev.TotalBytes == 0 {
+		ev.TotalBytes = prev.TotalBytes
+	}
+	q.lastProgress[ev.TaskID] = ev
+}
+
+// RunningSnapshots returns the latest progress snapshot for every task currently
+// starting or actively running in this process.
+func (q *Queue) RunningSnapshots() map[string]ProgressEvent {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.cancels) == 0 && len(q.starting) == 0 {
+		return nil
+	}
+	out := make(map[string]ProgressEvent, len(q.cancels)+len(q.starting))
+	for id := range q.starting {
+		if ev, ok := q.lastProgress[id]; ok {
+			out[id] = ev
+		} else {
+			out[id] = ProgressEvent{TaskID: id, State: store.StatePending}
+		}
+	}
+	for id := range q.cancels {
+		if ev, ok := q.lastProgress[id]; ok {
+			out[id] = ev
+		} else {
+			out[id] = ProgressEvent{TaskID: id, State: store.StatePending}
+		}
+	}
+	return out
 }
 
 func clampS2SMaxConcurrent(limit int) int {
@@ -479,18 +560,22 @@ func (q *Queue) acquireS2SSlot(ctx context.Context, epA, epB string, onWait func
 func (q *Queue) IsRunning(taskID string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	_, ok := q.cancels[taskID]
+	if _, ok := q.cancels[taskID]; ok {
+		return true
+	}
+	_, ok := q.starting[taskID]
 	return ok
 }
 
 // ReconcileStaleTasksOnStartup transitions any persisted in-flight transfer_tasks rows (e.g. "transferring")
-// with no active worker goroutine to "paused" so the UI immediately offers a direct Resume action,
-// while preserving transfer_items states for exact crash-window recovery.
+// with no active worker goroutine in this or any live sibling window to "paused" so the UI immediately
+// offers a direct Resume action, while preserving transfer_items states for exact crash-window recovery.
 func (q *Queue) ReconcileStaleTasksOnStartup() error {
 	tasks, err := q.db.ListTasks()
 	if err != nil {
 		return err
 	}
+	var candidates []store.TransferTask
 	for _, t := range tasks {
 		if t.State.IsTerminal() || t.State == store.StatePaused || t.State == store.StateFailed {
 			continue
@@ -498,15 +583,67 @@ func (q *Queue) ReconcileStaleTasksOnStartup() error {
 		if q.IsRunning(t.ID) {
 			continue
 		}
-		t.State = store.StatePaused
-		if t.ErrorMsg == "" {
-			t.ErrorMsg = "Interrupted on previous exit; click Resume to continue from checkpoint"
+		candidates = append(candidates, t)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	externalRunning := q.externalRunningTasks()
+	for _, t := range candidates {
+		if q.IsRunning(t.ID) {
+			continue
 		}
-		if err := q.db.UpdateTask(t); err != nil {
+		if _, activeElsewhere := externalRunning[t.ID]; activeElsewhere {
+			continue
+		}
+		errMsg := t.ErrorMsg
+		if errMsg == "" {
+			errMsg = "Interrupted on previous exit; click Resume to continue from checkpoint"
+		}
+		if _, err := q.db.ReconcileTaskToPaused(t.ID, t.State, t.UpdatedAt, errMsg); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// CancelAllForShutdown signals all locally running tasks to pause and returns
+// their completion channels so shutdown can wait for checkpoint persistence.
+func (q *Queue) CancelAllForShutdown() []chan struct{} {
+	q.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(q.cancels))
+	doneChans := make([]chan struct{}, 0, len(q.doneChans))
+	for id, cancel := range q.cancels {
+		if q.reasons[id] != store.StateCanceled {
+			q.reasons[id] = store.StatePaused
+		}
+		cancels = append(cancels, cancel)
+		if ch := q.doneChans[id]; ch != nil {
+			doneChans = append(doneChans, ch)
+		}
+	}
+	q.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	return doneChans
+}
+
+// WaitDoneChannels waits until every channel in chans closes or timeout elapses.
+func WaitDoneChannels(chans []chan struct{}, timeout time.Duration) bool {
+	if len(chans) == 0 {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for _, ch := range chans {
+		select {
+		case <-ch:
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
 }
 
 // SuspendTasksForEndpoint pauses running tasks referencing endpointID when a connection drops
@@ -543,14 +680,24 @@ func (q *Queue) ResumeTasksForEndpoint(endpointID string) int {
 	delete(q.autoResume, endpointID)
 	q.mu.Unlock()
 
-	// Also pick up stale non-terminal tasks left in active state (e.g. transferring) for this endpoint.
+	// Also pick up stale non-terminal tasks left in active state (e.g. transferring) for this endpoint,
+	// skipping any task actively owned by another live SuoX window.
 	if tasks, err := q.db.ListTasks(); err == nil {
+		var candidates []string
 		for _, t := range tasks {
 			if t.SrcEndpoint != endpointID && t.DstEndpoint != endpointID {
 				continue
 			}
 			if !t.State.IsTerminal() && t.State != store.StatePaused && !q.IsRunning(t.ID) {
-				toResume[t.ID] = true
+				candidates = append(candidates, t.ID)
+			}
+		}
+		if len(candidates) > 0 {
+			externalRunning := q.externalRunningTasks()
+			for _, id := range candidates {
+				if _, activeElsewhere := externalRunning[id]; !activeElsewhere {
+					toResume[id] = true
+				}
 			}
 		}
 	}
@@ -750,11 +897,25 @@ func (q *Queue) Enqueue(ctx context.Context, req EnqueueRequest) (store.Transfer
 	if req.ServerToServer.MaxConcurrent > 0 {
 		q.SetS2SMaxConcurrent(req.ServerToServer.MaxConcurrent)
 	}
+	// Reserve ownership before persisting to SQLite so a sibling window starting
+	// concurrently already sees this task as running in our process.
+	q.mu.Lock()
+	q.starting[task.ID] = struct{}{}
+	q.mu.Unlock()
+	started := false
+	defer func() {
+		if !started {
+			q.mu.Lock()
+			delete(q.starting, task.ID)
+			q.mu.Unlock()
+		}
+	}()
 	if err := q.db.CreateTaskWithItems(task, items); err != nil {
 		return store.TransferTask{}, err
 	}
 
 	q.startTaskAsync(task.ID)
+	started = true
 	return task, nil
 }
 
@@ -839,6 +1000,14 @@ func (q *Queue) scanDir(
 }
 
 func (q *Queue) ResumeTask(taskID string) error {
+	if q.IsRunning(taskID) {
+		return nil
+	}
+	if external := q.externalRunningTasks(); external != nil {
+		if _, activeElsewhere := external[taskID]; activeElsewhere {
+			return nil
+		}
+	}
 	task, err := q.db.GetTask(taskID)
 	if err != nil {
 		return err
@@ -967,6 +1136,7 @@ func (q *Queue) WaitTask(taskID string) {
 
 func (q *Queue) startTaskAsync(taskID string) {
 	q.mu.Lock()
+	delete(q.starting, taskID)
 	if _, running := q.cancels[taskID]; running {
 		q.mu.Unlock()
 		return
@@ -984,6 +1154,7 @@ func (q *Queue) startTaskAsync(taskID string) {
 			delete(q.cancels, taskID)
 			delete(q.reasons, taskID)
 			delete(q.doneChans, taskID)
+			delete(q.lastProgress, taskID)
 			q.mu.Unlock()
 			cancel()
 			close(doneCh)

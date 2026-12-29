@@ -26,6 +26,7 @@ function subscribe(listener: () => void) {
 
 const pendingEvents = new Map<string, ProgressEvent>();
 let flushHandle: number | null = null;
+let lastUnknownRefreshAt = 0;
 
 function flushProgress() {
   flushHandle = null;
@@ -35,9 +36,14 @@ function flushProgress() {
 
   let nextTasks = tasks;
   let nextSpeeds = speeds;
+  let updated = false;
+  let unknownTaskSeen = false;
   for (const ev of events) {
     const index = nextTasks.findIndex((x) => x.id === ev.taskId);
-    if (index < 0) continue;
+    if (index < 0) {
+      unknownTaskSeen = true;
+      continue;
+    }
     const stopped = STOPPED_STATES.has(ev.state);
     nextSpeeds = { ...nextSpeeds, [ev.taskId]: stopped ? 0 : ev.bytesPerSec || 0 };
     const current = nextTasks[index];
@@ -51,10 +57,20 @@ function flushProgress() {
       totalBytes: ev.totalBytes || current.totalBytes,
       errorMsg: ev.message ?? current.errorMsg,
     };
+    updated = true;
   }
-  tasks = nextTasks;
-  speeds = nextSpeeds;
-  notify();
+  if (updated) {
+    tasks = nextTasks;
+    speeds = nextSpeeds;
+    notify();
+  }
+  if (unknownTaskSeen) {
+    const now = Date.now();
+    if (now - lastUnknownRefreshAt >= 300) {
+      lastUnknownRefreshAt = now;
+      void transferStore.refresh();
+    }
+  }
 }
 
 export const transferStore = {
@@ -69,7 +85,8 @@ export const transferStore = {
   },
 
   prepend(task: TransferTask) {
-    tasks = [{ ...task, running: true }, ...tasks];
+    const filtered = tasks.filter((x) => x.id !== task.id);
+    tasks = [{ ...task, running: true }, ...filtered];
     notify();
   },
 

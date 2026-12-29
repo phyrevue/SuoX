@@ -169,6 +169,14 @@ export const api = {
       cb(data as ProgressEvent);
     });
   },
+  onTransferSync: (cb: () => void): (() => void) => {
+    if (!window.runtime?.EventsOn) {
+      return () => {};
+    }
+    return window.runtime.EventsOn('transfer:sync', () => {
+      cb();
+    });
+  },
   onEditEvent: (cb: (ev: EditEvent) => void): (() => void) => {
     if (!window.runtime?.EventsOn) {
       return () => {};

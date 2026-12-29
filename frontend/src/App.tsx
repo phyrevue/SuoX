@@ -479,6 +479,10 @@ export const App: React.FC = () => {
       }
     });
 
+    const unsubSync = api.onTransferSync(() => {
+      void transferStore.refresh();
+    });
+
     const unsubEdit = api.onEditEvent((ev) => {
       if (ev.status === 'downloading') {
         const name = ev.remotePath.split('/').filter(Boolean).pop() || ev.remotePath;
@@ -550,15 +554,25 @@ export const App: React.FC = () => {
         }
       }
     };
+    let lastFocusRefreshAt = 0;
+    const onWindowFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < 1000) return;
+      lastFocusRefreshAt = now;
+      void transferStore.refresh();
+    };
     window.addEventListener('online', onOnline);
+    window.addEventListener('focus', onWindowFocus);
 
     return () => {
       mounted = false;
       unsub();
+      unsubSync();
       unsubEdit();
       unsubDisconn();
       unsubReconn();
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', onWindowFocus);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

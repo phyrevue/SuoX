@@ -350,3 +350,97 @@ func TestTaskProgressAggregatorPreservesConcurrentSnapshotGrowth(t *testing.T) {
 		t.Fatalf("unexpected progress after FinishItem: transferred=%d total=%d (want 110/150)", last.TransferredBytes, last.TotalBytes)
 	}
 }
+
+func TestReconcileAndReconnectRespectExternallyRunningTasks(t *testing.T) {
+	db, srcDir, dstDir := newTestEnv(t)
+
+	srcA := filepath.Join(srcDir, "owned_elsewhere.bin")
+	dstA := filepath.Join(dstDir, "owned_elsewhere.bin")
+	writeRandomFile(t, srcA, 16*1024)
+
+	srcB := filepath.Join(srcDir, "orphaned.bin")
+	dstB := filepath.Join(dstDir, "orphaned.bin")
+	writeRandomFile(t, srcB, 16*1024)
+
+	localFS := vfs.NewLocalFS()
+	remoteFS := &mockFS{LocalFS: vfs.NewLocalFS(), customID: "sftp:r1", kind: vfs.EndpointSFTP, remoteFullHash: true}
+	resolver := func(id string) (EndpointInfo, error) {
+		if id == "local" {
+			return EndpointInfo{FS: localFS}, nil
+		}
+		return EndpointInfo{FS: remoteFS}, nil
+	}
+
+	taskA, itemA := createSingleItemTask(t, db, store.TaskCopy, "local", "sftp:r1", srcA, dstA, store.ConflictResume)
+	taskA.State = store.StateTransferring
+	if err := db.UpdateTask(taskA); err != nil {
+		t.Fatal(err)
+	}
+	itemA.State = store.StateTransferring
+	if err := db.UpsertItem(itemA); err != nil {
+		t.Fatal(err)
+	}
+
+	taskB, itemB := createSingleItemTask(t, db, store.TaskCopy, "local", "sftp:r1", srcB, dstB, store.ConflictResume)
+	taskB.State = store.StateTransferring
+	if err := db.UpdateTask(taskB); err != nil {
+		t.Fatal(err)
+	}
+	itemB.State = store.StateTransferring
+	if err := db.UpsertItem(itemB); err != nil {
+		t.Fatal(err)
+	}
+
+	q := NewQueue(db, resolver, nil)
+	q.SetExternalRunningProvider(func() map[string]ProgressEvent {
+		return map[string]ProgressEvent{
+			taskA.ID: {TaskID: taskA.ID, State: store.StateTransferring, TransferredBytes: 8192, TotalBytes: 16384},
+		}
+	})
+
+	// Startup reconcile leaves externally-running taskA untouched, while pausing orphaned taskB.
+	if err := q.ReconcileStaleTasksOnStartup(); err != nil {
+		t.Fatalf("ReconcileStaleTasksOnStartup: %v", err)
+	}
+	gotA, _ := db.GetTask(taskA.ID)
+	if gotA.State != store.StateTransferring {
+		t.Fatalf("externally-running taskA must remain transferring, got %s", gotA.State)
+	}
+	gotB, _ := db.GetTask(taskB.ID)
+	if gotB.State != store.StatePaused {
+		t.Fatalf("orphaned taskB must be reconciled to paused, got %s", gotB.State)
+	}
+
+	// Reconnect auto-resume must NOT hijack taskA while it is running in another window.
+	if resumed := q.ResumeTasksForEndpoint("sftp:r1"); resumed != 0 {
+		t.Fatalf("ResumeTasksForEndpoint must skip externally-running taskA, resumed=%d", resumed)
+	}
+	if q.IsRunning(taskA.ID) {
+		t.Fatalf("taskA must not be started locally while owned externally")
+	}
+
+	// Direct ResumeTask must also no-op while taskA is externally running.
+	if err := q.ResumeTask(taskA.ID); err != nil {
+		t.Fatalf("ResumeTask on externally-running taskA: %v", err)
+	}
+	if q.IsRunning(taskA.ID) {
+		t.Fatalf("taskA must remain unstarted locally while owned externally")
+	}
+
+	// Conditional reconcile does not clobber a task that concurrently transitioned to done.
+	taskA.State = store.StateDone
+	if err := db.UpdateTask(taskA); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := db.ReconcileTaskToPaused(taskA.ID, store.StateTransferring, gotA.UpdatedAt, "stale")
+	if err != nil {
+		t.Fatalf("ReconcileTaskToPaused: %v", err)
+	}
+	if updated {
+		t.Fatalf("ReconcileTaskToPaused must not overwrite a concurrently completed task")
+	}
+	finalA, _ := db.GetTask(taskA.ID)
+	if finalA.State != store.StateDone {
+		t.Fatalf("expected taskA to remain done, got %s", finalA.State)
+	}
+}

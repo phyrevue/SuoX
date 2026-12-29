@@ -7,7 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"suox/internal/core/store"
+	"suox/internal/core/transfer"
 )
 
 func newTestApp() *App {
@@ -343,5 +348,271 @@ func TestLocalCompressAndExtractArchive(t *testing.T) {
 	}
 	if _, err := os.Stat(gzPath); err != nil {
 		t.Fatalf("original trace.log.gz must remain intact: %v", err)
+	}
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestMultiWindowTaskSyncOwnershipAndRemoteControl(t *testing.T) {
+	appDir := filepath.Join(t.TempDir(), "suox")
+	dbPath := filepath.Join(appDir, "suox.db")
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+
+	// Create a multi-file directory so the transfer runs long enough to observe in-flight across windows,
+	// or pause cleanly with a fault hook.
+	srcFile := filepath.Join(srcDir, "payload.bin")
+	payload := bytes.Repeat([]byte("suox-multi-window-sync-data-"), 4096) // ~112 KiB
+	if err := os.WriteFile(srcFile, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu1      sync.Mutex
+		events1  []string
+		mu2      sync.Mutex
+		events2  []string
+		prog2    []transfer.ProgressEvent
+		entered  = make(chan struct{})
+		release  = make(chan struct{})
+		hookOnce sync.Once
+	)
+
+	app1 := NewApp()
+	app1.eventSink = func(name string, _ any) {
+		mu1.Lock()
+		events1 = append(events1, name)
+		mu1.Unlock()
+	}
+	app1.startupWithStorage(context.Background(), appDir, dbPath)
+	if app1.initErr != nil {
+		t.Fatalf("app1 startup failed: %v", app1.initErr)
+	}
+	defer app1.shutdown(context.Background())
+
+	// Slow app1's chunk loop slightly so it stays actively transferring while app2 starts
+	// and issues a remote PauseTask, while still honoring cancellation within tens of ms.
+	app1.queue.Engine().ChunkSize = 4 * 1024
+	app1.queue.Engine().Workers = 1
+	app1.queue.Engine().Faults = &transfer.FaultHooks{
+		OnAfterChunkWrite: func(_, _, _ int64) error {
+			hookOnce.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-time.After(30 * time.Millisecond):
+			}
+			return nil
+		},
+	}
+
+	task, err := app1.EnqueueTransfer(transfer.EnqueueRequest{
+		Kind:           store.TaskCopy,
+		SrcEndpoint:    "local",
+		DstEndpoint:    "local",
+		SrcPath:        srcFile,
+		DstDir:         dstDir,
+		ConflictPolicy: store.ConflictResume,
+	})
+	if err != nil {
+		t.Fatalf("app1.EnqueueTransfer: %v", err)
+	}
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("app1 task did not reach mid-transfer chunk")
+	}
+
+	// Open second window sharing the exact same appDir & SQLite DB while app1's task is running.
+	app2 := NewApp()
+	app2.eventSink = func(name string, data any) {
+		mu2.Lock()
+		events2 = append(events2, name)
+		if name == "transfer:progress" {
+			if ev, ok := data.(transfer.ProgressEvent); ok {
+				prog2 = append(prog2, ev)
+			}
+		}
+		mu2.Unlock()
+	}
+	app2.startupWithStorage(context.Background(), appDir, dbPath)
+	if app2.initErr != nil {
+		t.Fatalf("app2 startup failed: %v", app2.initErr)
+	}
+	defer app2.shutdown(context.Background())
+
+	// App2's startup reconciliation MUST NOT pause app1's active task, and App2 must see it as running.
+	boot2 := app2.GetBootstrapInfo()
+	if len(boot2.Tasks) != 1 {
+		t.Fatalf("app2 bootstrap tasks = %d, want 1", len(boot2.Tasks))
+	}
+	if boot2.Tasks[0].ID != task.ID || !boot2.Tasks[0].Running || boot2.Tasks[0].State == store.StatePaused {
+		t.Fatalf("app2 must see app1's active task as running (not paused), got %+v", boot2.Tasks[0])
+	}
+
+	// App2 must also refuse to delete a task running in app1.
+	if err := app2.DeleteTask(task.ID); err == nil {
+		t.Fatal("app2.DeleteTask must fail while task is running in app1")
+	}
+
+	// App2 pausing app1's task routes via IPC to app1 and pauses cleanly.
+	if err := app2.PauseTask(task.ID); err != nil {
+		t.Fatalf("app2.PauseTask: %v", err)
+	}
+	app1.queue.WaitTask(task.ID)
+
+	list1, err := app1.ListTasks()
+	if err != nil || len(list1) != 1 || list1[0].State != store.StatePaused || list1[0].Running {
+		t.Fatalf("expected task paused in app1 after remote pause from app2, got %+v (err=%v)", list1, err)
+	}
+
+	// App2 should also have received the paused progress event from app1.
+	waitForCondition(t, 3*time.Second, func() bool {
+		mu2.Lock()
+		defer mu2.Unlock()
+		for _, ev := range prog2 {
+			if ev.TaskID == task.ID && ev.State == store.StatePaused {
+				return true
+			}
+		}
+		return false
+	}, "app2 receives paused progress event from app1")
+
+	// Release throttle and let app2 resume the paused task to completion.
+	close(release)
+	if err := app2.ResumeTask(task.ID); err != nil {
+		t.Fatalf("app2.ResumeTask: %v", err)
+	}
+	app2.queue.WaitTask(task.ID)
+
+	// App1 must observe completion via ListTasks and receive progress/sync events.
+	waitForCondition(t, 3*time.Second, func() bool {
+		tasks, err := app1.ListTasks()
+		return err == nil && len(tasks) == 1 && tasks[0].State == store.StateDone && !tasks[0].Running
+	}, "app1 sees task done")
+	waitForCondition(t, 3*time.Second, func() bool {
+		mu1.Lock()
+		defer mu1.Unlock()
+		return len(events1) > 0
+	}, "app1 receives cross-window events")
+
+	gotBytes, err := os.ReadFile(filepath.Join(dstDir, "payload.bin"))
+	if err != nil || !bytes.Equal(gotBytes, payload) {
+		t.Fatalf("resumed output mismatch: err=%v len=%d", err, len(gotBytes))
+	}
+
+	// Clearing finished tasks in app1 broadcasts transfer:sync to app2.
+	mu2.Lock()
+	beforeSyncs := len(events2)
+	mu2.Unlock()
+	if err := app1.ClearFinishedTasks(); err != nil {
+		t.Fatalf("app1.ClearFinishedTasks: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		mu2.Lock()
+		defer mu2.Unlock()
+		for _, name := range events2[beforeSyncs:] {
+			if name == "transfer:sync" {
+				return true
+			}
+		}
+		return false
+	}, "app2 receives transfer:sync after app1 clears finished tasks")
+
+	list2, err := app2.ListTasks()
+	if err != nil || len(list2) != 0 {
+		t.Fatalf("expected app2 task list empty after clear, got %+v (err=%v)", list2, err)
+	}
+}
+
+func TestMultiWindowShutdownPausesRunningTaskAndNotifiesPeer(t *testing.T) {
+	appDir := filepath.Join(t.TempDir(), "suox")
+	dbPath := filepath.Join(appDir, "suox.db")
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+
+	srcFile := filepath.Join(srcDir, "shutdown.bin")
+	if err := os.WriteFile(srcFile, bytes.Repeat([]byte("shut-"), 32768), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	var hookOnce sync.Once
+	var mu2 sync.Mutex
+	var syncs2 int
+
+	app1 := NewApp()
+	app1.eventSink = func(string, any) {}
+	app1.startupWithStorage(context.Background(), appDir, dbPath)
+	if app1.initErr != nil {
+		t.Fatalf("app1 startup failed: %v", app1.initErr)
+	}
+	app1.queue.Engine().ChunkSize = 4 * 1024
+	app1.queue.Engine().Workers = 1
+	app1.queue.Engine().Faults = &transfer.FaultHooks{
+		OnAfterChunkWrite: func(_, _, _ int64) error {
+			hookOnce.Do(func() { close(entered) })
+			time.Sleep(30 * time.Millisecond)
+			return nil
+		},
+	}
+
+	app2 := NewApp()
+	app2.eventSink = func(name string, _ any) {
+		if name == "transfer:sync" {
+			mu2.Lock()
+			syncs2++
+			mu2.Unlock()
+		}
+	}
+	app2.startupWithStorage(context.Background(), appDir, dbPath)
+	if app2.initErr != nil {
+		t.Fatalf("app2 startup failed: %v", app2.initErr)
+	}
+	defer app2.shutdown(context.Background())
+
+	task, err := app1.EnqueueTransfer(transfer.EnqueueRequest{
+		Kind:           store.TaskCopy,
+		SrcEndpoint:    "local",
+		DstEndpoint:    "local",
+		SrcPath:        srcFile,
+		DstDir:         dstDir,
+		ConflictPolicy: store.ConflictResume,
+	})
+	if err != nil {
+		t.Fatalf("app1.EnqueueTransfer: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("app1 task did not start chunking")
+	}
+
+	mu2.Lock()
+	beforeSyncs := syncs2
+	mu2.Unlock()
+
+	// Closing window 1 cleanly pauses its running task and notifies window 2.
+	app1.shutdown(context.Background())
+
+	waitForCondition(t, 3*time.Second, func() bool {
+		mu2.Lock()
+		defer mu2.Unlock()
+		return syncs2 > beforeSyncs
+	}, "app2 receives transfer:sync on app1 shutdown")
+
+	tasks2, err := app2.ListTasks()
+	if err != nil || len(tasks2) != 1 || tasks2[0].ID != task.ID || tasks2[0].State != store.StatePaused || tasks2[0].Running {
+		t.Fatalf("expected app2 to see paused non-running task after app1 shutdown, got %+v (err=%v)", tasks2, err)
 	}
 }

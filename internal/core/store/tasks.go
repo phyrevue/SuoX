@@ -176,6 +176,27 @@ func (d *DB) UpdateTask(task TransferTask) error {
 	return err
 }
 
+// ReconcileTaskToPaused atomically transitions a stale active task to paused only
+// if its state and updated_at still match the snapshot observed before checking
+// live peer windows. This prevents clobbering a concurrent completion or update.
+func (d *DB) ReconcileTaskToPaused(id string, expectedState ItemState, expectedUpdatedAt int64, errorMsg string) (bool, error) {
+	now := time.Now().Unix()
+	res, err := d.sql.Exec(`
+		UPDATE transfer_tasks
+		SET state = ?, error_msg = ?, updated_at = ?
+		WHERE id = ? AND state = ? AND updated_at = ?`,
+		string(StatePaused), errorMsg, now, id, string(expectedState), expectedUpdatedAt,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 func (d *DB) GetTask(id string) (TransferTask, error) {
 	var t TransferTask
 	var kind, cp, rm, st string
