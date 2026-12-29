@@ -1,5 +1,11 @@
 package mcp
 
+import (
+	"fmt"
+
+	"suox/internal/core/agent"
+)
+
 // ToolAnnotations follows the MCP tool annotations specification.
 type ToolAnnotations struct {
 	Title           string `json:"title,omitempty"`
@@ -217,7 +223,7 @@ func ToolCatalog() []ToolDefinition {
 		},
 		{
 			Name:        "write_file",
-			Description: "Atomically create or overwrite a file (up to 2 MiB) using optimistic concurrency. Pass expected_revision='none' for create-only, or the revision from read_file/stat to safely overwrite without silent clobbering.",
+			Description: fmt.Sprintf("Atomically create or overwrite a file (up to %d MiB) using optimistic concurrency. Pass expected_revision='none' for create-only, or the revision from read_file/stat to safely overwrite without silent clobbering.", agent.MaxWriteFileBytes/(1024*1024)),
 			InputSchema: schemaObject(map[string]any{
 				"endpoint_id":       propString("Endpoint ID ('local' or 'sftp:<siteId>'). Defaults to 'local'."),
 				"path":              propString("Absolute target file path."),
@@ -291,7 +297,7 @@ func ToolCatalog() []ToolDefinition {
 				"dir_path":     propString("Absolute directory path containing the entries."),
 				"names":        propStringArray("Entry names inside dir_path to include in the archive."),
 				"archive_name": propString("Output archive filename."),
-				"format":       propEnum("Archive format.", "zip", "tar.gz", "tar"),
+				"format":       propEnum("Archive format.", "tar.gz", "zip", "tar.xz", "tar.zst", "tar"),
 			}, "dir_path", "names", "archive_name"),
 			Annotations: writeAnn,
 		},

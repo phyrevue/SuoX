@@ -600,7 +600,10 @@ func (c *ctxFile) await(op func() (int, error)) (int, error) {
 			if c.abort != nil {
 				c.abort()
 			}
-			<-ch
+			select {
+			case <-ch:
+			case <-time.After(2 * time.Second):
+			}
 		}
 		return 0, c.ctx.Err()
 	}

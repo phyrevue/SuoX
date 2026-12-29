@@ -21,6 +21,7 @@ const (
 	OpWrite       OpClass = "write"
 	OpTransfer    OpClass = "transfer"
 	OpDestructive OpClass = "destructive"
+	OpControl     OpClass = "control"
 )
 
 // PolicyDecision describes the result of evaluating an Agent request against
@@ -86,7 +87,7 @@ func EvaluateOperation(
 
 	case store.AgentTierReadTransfer:
 		switch op {
-		case OpRead, OpUI, OpWrite, OpTransfer:
+		case OpRead, OpUI, OpTransfer:
 			return PolicyDecision{Allowed: true, RuleResult: "allow"}, nil
 		default:
 			return PolicyDecision{RuleResult: "deny"}, NewError(
@@ -101,7 +102,7 @@ func EvaluateOperation(
 		switch op {
 		case OpRead, OpUI:
 			return PolicyDecision{Allowed: true, RuleResult: "allow"}, nil
-		case OpDestructive:
+		case OpDestructive, OpWrite, OpControl:
 			return PolicyDecision{
 				Allowed:          true,
 				RequiresApproval: true,
@@ -117,8 +118,6 @@ func EvaluateOperation(
 					RuleResult:       "require_approval",
 				}, nil
 			}
-			return PolicyDecision{Allowed: true, RuleResult: "allow"}, nil
-		case OpWrite:
 			return PolicyDecision{Allowed: true, RuleResult: "allow"}, nil
 		default:
 			return PolicyDecision{RuleResult: "deny"}, NewError(CodeTierDenied, "unsupported op", false, nil)
@@ -240,6 +239,11 @@ func ValidatePath(
 	if symErr != nil {
 		return "", symErr
 	}
+	if fs.Kind() != vfs.EndpointLocal && len(activeRules) > 0 {
+		if rp, err := fs.RealPath(ctx, cleanPath); err != nil || rp == "" {
+			return "", NewError(CodePathOutOfScope, "unable to canonically resolve remote path", false, map[string]any{"path": cleanPath})
+		}
+	}
 	if isSensitivePath(filepath.ToSlash(canonical)) {
 		return "", NewError(CodePathOutOfScope, "resolved target points to a blocked sensitive path", false, map[string]any{"path": cleanPath})
 	}
@@ -321,6 +325,15 @@ func resolveCanonicalPath(ctx context.Context, fs vfs.FileSystem, cleanPath stri
 	}
 	if rp, err := fs.RealPath(ctx, cleanPath); err == nil && rp != "" {
 		return path.Clean(rp), nil
+	}
+	// A remote canonical path is required for existing paths and for any
+	// allowlisted operation. The caller performs lexical checks before this
+	// point, so falling back to a lexical path would permit symlink escapes.
+	if _, err := fs.Stat(ctx, cleanPath); err == nil || !errors.Is(err, vfs.ErrNotFound) {
+		return "", NewError(CodePathOutOfScope, "unable to canonically resolve remote path", false, map[string]any{"path": cleanPath})
+	}
+	if requireWrite {
+		return "", NewError(CodePathOutOfScope, "unable to canonically resolve remote path", false, map[string]any{"path": cleanPath})
 	}
 	return cleanPath, nil
 }

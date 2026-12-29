@@ -52,16 +52,16 @@ type ToolCallResponse struct {
 
 // RedactedSite exposes safe site metadata to Agents (never secrets or key contents).
 type RedactedSite struct {
-	ID                  string         `json:"id"`
-	Name                string         `json:"name"`
-	GroupName           string         `json:"groupName,omitempty"`
-	Host                string         `json:"host"`
-	Port                int            `json:"port"`
-	Username            string         `json:"username"`
-	AuthType            store.AuthType `json:"authType"`
-	DefaultRemoteDir    string         `json:"defaultRemoteDir,omitempty"`
-	AllowS2SEphemeral   bool           `json:"allowS2SEphemeralKey"`
-	Connected           bool           `json:"connected"`
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	GroupName         string         `json:"groupName,omitempty"`
+	Host              string         `json:"host"`
+	Port              int            `json:"port"`
+	Username          string         `json:"username"`
+	AuthType          store.AuthType `json:"authType"`
+	DefaultRemoteDir  string         `json:"defaultRemoteDir,omitempty"`
+	AllowS2SEphemeral bool           `json:"allowS2SEphemeralKey"`
+	Connected         bool           `json:"connected"`
 }
 
 // ActivityStatus is exposed to the GUI top bar so users always see live Agent state.
@@ -114,15 +114,42 @@ type Service struct {
 	lastTool         string
 	lastActivityUnix int64
 	agentTasks       map[string]int64 // taskID -> killGeneration
+	pathLocks        sync.Map         // endpoint/path -> *sync.Mutex
+	genCtx           context.Context
+	genCancel        context.CancelFunc
 }
 
 func NewService(host Host) *Service {
+	genCtx, genCancel := context.WithCancel(context.Background())
 	s := &Service{
 		host:       host,
 		agentTasks: make(map[string]int64),
+		genCtx:     genCtx,
+		genCancel:  genCancel,
 	}
 	s.approvals = NewApprovalManager(host.DB(), host.PresentApproval)
 	return s
+}
+
+func (s *Service) CheckGeneration(expected int64) *Error {
+	if s == nil || s.host == nil || s.host.DB() == nil {
+		return nil
+	}
+	settings, err := s.host.DB().GetAgentSettings()
+	if err != nil {
+		return NewError(CodeInternalError, err.Error(), true, nil)
+	}
+	if settings.KillGeneration != expected {
+		return NewError(CodeKilled, "Agent operation canceled by Kill Switch", false, nil)
+	}
+	return nil
+}
+
+func (s *Service) lockPath(endpoint, p string) func() {
+	v, _ := s.pathLocks.LoadOrStore(endpoint+"\x00"+p, &sync.Mutex{})
+	m := v.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
 }
 
 func (s *Service) Approvals() *ApprovalManager {
@@ -177,6 +204,12 @@ func (s *Service) TriggerKillSwitch() (store.AgentSettings, error) {
 	if err != nil {
 		return store.AgentSettings{}, err
 	}
+	s.mu.Lock()
+	if s.genCancel != nil {
+		s.genCancel()
+	}
+	s.genCtx, s.genCancel = context.WithCancel(context.Background())
+	s.mu.Unlock()
 	s.approvals.KillAll(settings.KillGeneration)
 
 	s.mu.Lock()
@@ -211,6 +244,14 @@ func hashArgs(raw json.RawMessage) string {
 // Call executes one Agent tool request with full policy, approval, and audit enforcement.
 func (s *Service) Call(ctx context.Context, req ToolCallRequest) ToolCallResponse {
 	start := time.Now()
+	s.mu.Lock()
+	genCtx := s.genCtx
+	s.mu.Unlock()
+	callCtx, cancelCall := context.WithCancel(ctx)
+	defer cancelCall()
+	if genCtx != nil {
+		go func() { select { case <-genCtx.Done(): cancelCall(); case <-callCtx.Done(): } }()
+	}
 	client := strings.TrimSpace(req.ClientName)
 	if client == "" {
 		client = "mcp-client"
@@ -240,7 +281,7 @@ func (s *Service) Call(ctx context.Context, req ToolCallRequest) ToolCallRespons
 		auditApprovalID string
 	)
 
-	res, aerr := s.dispatch(ctx, client, req, &auditEndpoint, &auditPath, &auditPolicy, &auditApprovalID)
+	res, aerr := s.dispatch(callCtx, client, req, &auditEndpoint, &auditPath, &auditPolicy, &auditApprovalID)
 
 	if db := s.host.DB(); db != nil {
 		outcome := "ok"
@@ -328,12 +369,16 @@ func (s *Service) authorize(
 		EndpointID:     endpointID,
 		PathSummary:    pathSummary,
 		RiskLevel:      dec.RiskLevel,
+		OpClass:        op,
 		Details:        details,
 	})
 	*auditApprovalID = apprID
 	s.notifyActivity()
 	if aerr != nil {
 		return settings, aerr
+	}
+	if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+		return settings, gerr
 	}
 	return settings, nil
 }
@@ -369,6 +414,7 @@ func (s *Service) dispatch(
 		if err != nil {
 			return nil, err
 		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
 		snap, code, werr := s.host.GetWorkspaceState(ctx, req.WindowID, settings.PinnedWindowID)
 		if werr != nil {
 			return nil, NewError(nonEmpty(code, CodeUIUnavailable), werr.Error(), false, nil)
@@ -501,8 +547,12 @@ func (s *Service) dispatch(
 		}
 		epID := "sftp:" + args.SiteID
 		*auditEndpoint = epID
-		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpUI, epID, "", false, nil, auditPolicy, auditApprovalID); err != nil {
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpControl, epID, "", false, nil, auditPolicy, auditApprovalID)
+		if err != nil {
 			return nil, err
+		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
 		}
 		s.host.DisconnectSite(args.SiteID)
 		return map[string]any{"disconnected": true, "siteId": args.SiteID}, nil
@@ -756,7 +806,7 @@ func (s *Service) dispatch(
 		if isOverwrite {
 			opClass = OpDestructive
 		}
-		_, err := s.authorize(ctx, client, req.Tool, req.WindowID, opClass, epID, args.Path, false, map[string]any{
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, opClass, epID, args.Path, false, map[string]any{
 			"endpointId": epID,
 			"path":       args.Path,
 			"bytes":      len(data),
@@ -773,6 +823,14 @@ func (s *Service) dispatch(
 		cleanPath, verr := ValidatePath(ctx, ep.FS, epID, args.Path, true, rules)
 		if verr != nil {
 			return nil, verr
+		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
+		}
+		unlock := s.lockPath(epID, cleanPath)
+		defer unlock()
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
 		}
 		res, werr := AtomicWriteFile(ctx, ep.FS, cleanPath, data, args.ExpectedRevision)
 		if werr != nil {
@@ -795,7 +853,8 @@ func (s *Service) dispatch(
 		epID := nonEmpty(args.EndpointID, "local")
 		*auditEndpoint = epID
 		*auditPath = args.Path
-		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, args.Path, false, nil, auditPolicy, auditApprovalID); err != nil {
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, args.Path, false, nil, auditPolicy, auditApprovalID)
+		if err != nil {
 			return nil, err
 		}
 		ep, rerr := s.host.ResolveEndpoint(ctx, epID)
@@ -807,6 +866,11 @@ func (s *Service) dispatch(
 		if verr != nil {
 			return nil, verr
 		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
+		}
+		unlock := s.lockPath(epID, cleanPath)
+		defer unlock()
 		if merr := ep.FS.MkdirAll(ctx, cleanPath); merr != nil {
 			return nil, NewError(CodeInternalError, merr.Error(), false, nil)
 		}
@@ -824,7 +888,8 @@ func (s *Service) dispatch(
 		epID := nonEmpty(args.EndpointID, "local")
 		*auditEndpoint = epID
 		*auditPath = args.OldPath + " -> " + args.NewPath
-		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, *auditPath, false, nil, auditPolicy, auditApprovalID); err != nil {
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, *auditPath, false, nil, auditPolicy, auditApprovalID)
+		if err != nil {
 			return nil, err
 		}
 		ep, rerr := s.host.ResolveEndpoint(ctx, epID)
@@ -840,6 +905,11 @@ func (s *Service) dispatch(
 		if verr != nil {
 			return nil, verr
 		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
+		}
+		unlock := s.lockPath(epID, cleanOld+"\x00"+cleanNew)
+		defer unlock()
 		if rerr := ep.FS.RenameNoReplace(ctx, cleanOld, cleanNew); rerr != nil {
 			if errors.Is(rerr, vfs.ErrAlreadyExists) {
 				return nil, NewError(CodeConflict, "destination path already exists", false, nil)
@@ -860,11 +930,12 @@ func (s *Service) dispatch(
 		epID := nonEmpty(args.EndpointID, "local")
 		*auditEndpoint = epID
 		*auditPath = args.Path
-		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpDestructive, epID, args.Path, false, map[string]any{
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpDestructive, epID, args.Path, false, map[string]any{
 			"endpointId": epID,
 			"path":       args.Path,
 			"recursive":  args.Recursive,
-		}, auditPolicy, auditApprovalID); err != nil {
+		}, auditPolicy, auditApprovalID)
+		if err != nil {
 			return nil, err
 		}
 		ep, rerr := s.host.ResolveEndpoint(ctx, epID)
@@ -879,6 +950,11 @@ func (s *Service) dispatch(
 		if cleanPath == "/" {
 			return nil, NewError(CodePathOutOfScope, "refusing to remove root directory '/'", false, nil)
 		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
+		}
+		unlock := s.lockPath(epID, cleanPath)
+		defer unlock()
 		if derr := ep.FS.Remove(ctx, cleanPath, args.Recursive); derr != nil && !errors.Is(derr, vfs.ErrNotFound) {
 			return nil, NewError(CodeInternalError, derr.Error(), false, nil)
 		}
@@ -1006,6 +1082,7 @@ func (s *Service) dispatch(
 		}
 		tasks := make([]store.TransferTask, 0, len(cleanSrcs))
 		for _, sp := range cleanSrcs {
+			if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
 			t, eerr := s.host.EnqueueTransfer(ctx, transfer.EnqueueRequest{
 				Kind:             args.Kind,
 				SrcEndpoint:      srcEp,
@@ -1045,9 +1122,10 @@ func (s *Service) dispatch(
 		epID := nonEmpty(args.EndpointID, "local")
 		*auditEndpoint = epID
 		*auditPath = path.Join(args.DirPath, args.ArchiveName)
-		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, *auditPath, false, nil, auditPolicy, auditApprovalID); err != nil {
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, *auditPath, false, nil, auditPolicy, auditApprovalID); if err != nil {
 			return nil, err
 		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
 		ep, rerr := s.host.ResolveEndpoint(ctx, epID)
 		if rerr != nil {
 			return nil, NewError(CodeInternalError, rerr.Error(), true, nil)
@@ -1075,9 +1153,10 @@ func (s *Service) dispatch(
 		epID := nonEmpty(args.EndpointID, "local")
 		*auditEndpoint = epID
 		*auditPath = args.ArchivePath
-		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, args.ArchivePath, false, nil, auditPolicy, auditApprovalID); err != nil {
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, args.ArchivePath, false, nil, auditPolicy, auditApprovalID); if err != nil {
 			return nil, err
 		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
 		ep, rerr := s.host.ResolveEndpoint(ctx, epID)
 		if rerr != nil {
 			return nil, NewError(CodeInternalError, rerr.Error(), true, nil)
@@ -1182,6 +1261,7 @@ func (s *Service) dispatch(
 		if err != nil {
 			return nil, err
 		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
 		if _, rSite, _, lerr := s.loadSettingsAndSite(args.RightEndpoint); lerr != nil {
 			return nil, lerr
 		} else if _, perr := EvaluateOperation(settings, OpDestructive, args.RightEndpoint, rSite, true); perr != nil {
@@ -1205,10 +1285,32 @@ func (s *Service) dispatch(
 		if verr != nil {
 			return nil, verr
 		}
-		for _, entry := range args.Entries {
-			if hasRawTraversal(entry.RelPath) {
-				return nil, NewError(CodePathOutOfScope, "sync entry contains forbidden path traversal", false, map[string]any{"relPath": entry.RelPath})
+		for i := range args.Entries {
+			entry := &args.Entries[i]
+			relRaw := strings.ReplaceAll(entry.RelPath, "\\", "/")
+			if strings.TrimSpace(relRaw) == "" || strings.ContainsRune(relRaw, 0) || strings.HasPrefix(relRaw, "/") || hasRawTraversal(relRaw) {
+				return nil, NewError(CodePathOutOfScope, "sync entry contains forbidden relative path", false, map[string]any{"relPath": entry.RelPath})
 			}
+			rel := path.Clean(relRaw)
+			if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || rel != relRaw {
+				return nil, NewError(CodePathOutOfScope, "sync entry contains forbidden relative path", false, map[string]any{"relPath": entry.RelPath})
+			}
+			derivedLeft := path.Join(cleanLeft, rel)
+			derivedRight := path.Join(cleanRight, rel)
+			if !pathWithinPrefix(derivedLeft, cleanLeft) || !pathWithinPrefix(derivedRight, cleanRight) {
+				return nil, NewError(CodePathOutOfScope, "sync entry is outside comparison roots", false, map[string]any{"relPath": entry.RelPath})
+			}
+			if entry.LeftPath != "" && path.Clean(strings.ReplaceAll(entry.LeftPath, "\\", "/")) != derivedLeft ||
+				entry.RightPath != "" && path.Clean(strings.ReplaceAll(entry.RightPath, "\\", "/")) != derivedRight {
+				return nil, NewError(CodePathOutOfScope, "sync entry path does not match its relative path", false, map[string]any{"relPath": entry.RelPath})
+			}
+			if _, verr := ValidatePath(ctx, leftEp.FS, args.LeftEndpoint, derivedLeft, true, leftRules); verr != nil {
+				return nil, verr
+			}
+			if _, verr := ValidatePath(ctx, rightEp.FS, args.RightEndpoint, derivedRight, true, rightRules); verr != nil {
+				return nil, verr
+			}
+			entry.LeftPath, entry.RightPath = derivedLeft, derivedRight
 		}
 		tasks, serr := s.host.ExecuteSyncPlan(ctx, args.LeftEndpoint, cleanLeft, args.RightEndpoint, cleanRight, args.Direction, args.Entries)
 		if serr != nil {
@@ -1269,7 +1371,8 @@ func (s *Service) dispatch(
 		if err := decodeArgs(req.Args, &args); err != nil {
 			return nil, err
 		}
-		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpTransfer, "", args.TaskID, false, nil, auditPolicy, auditApprovalID); err != nil {
+		_, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpTransfer, "", args.TaskID, false, nil, auditPolicy, auditApprovalID)
+		if err != nil {
 			return nil, err
 		}
 		if perr := s.host.PauseTask(args.TaskID); perr != nil {
@@ -1299,8 +1402,12 @@ func (s *Service) dispatch(
 		if err := decodeArgs(req.Args, &args); err != nil {
 			return nil, err
 		}
-		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpTransfer, "", args.TaskID, false, nil, auditPolicy, auditApprovalID); err != nil {
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpControl, "", args.TaskID, false, nil, auditPolicy, auditApprovalID)
+		if err != nil {
 			return nil, err
+		}
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
 		}
 		if cerr := s.host.CancelTask(args.TaskID); cerr != nil {
 			return nil, NewError(CodeInternalError, cerr.Error(), true, nil)

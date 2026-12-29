@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	"suox/internal/core/vfs"
 )
 
 const MaxWriteFileBytes = 8 * 1024 * 1024
+
+var atomicWriteLocks sync.Map
 
 // WriteFileResult describes a completed atomic Agent file write.
 type WriteFileResult struct {
@@ -73,6 +76,11 @@ func AtomicWriteFile(
 	data []byte,
 	expectedRevision string,
 ) (WriteFileResult, error) {
+	lockKey := fmt.Sprintf("%p:%s:%s", fs, fs.Kind(), targetPath)
+	value, _ := atomicWriteLocks.LoadOrStore(lockKey, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
 	if len(data) > MaxWriteFileBytes {
 		return WriteFileResult{}, NewError(
 			CodePayloadTooLarge,

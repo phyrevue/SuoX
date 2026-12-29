@@ -15,6 +15,7 @@ import (
 
 const (
 	ownerFileName         = "owner.json"
+	ownerLockName         = "owner.lock"
 	ownerProtocolVersion  = 2
 	ownerHeartbeatPeriod  = 2 * time.Second
 	windowStaleTimeout    = 7 * time.Second
@@ -23,6 +24,7 @@ const (
 
 // ErrNoOwner indicates that no live SuoX GUI Control Owner is currently running.
 var ErrNoOwner = errors.New("ipc: no active SuoX GUI owner")
+var ErrIncompatibleOwner = errors.New("ipc: incompatible owner protocol")
 
 // OwnerRecord is persisted atomically in owner.json inside the IPC directory.
 type OwnerRecord struct {
@@ -48,15 +50,17 @@ type WindowInfo struct {
 }
 
 type registeredWindow struct {
-	info     WindowInfo
-	sockPath string
-	lastSeen time.Time
+	info       WindowInfo
+	sockPath   string
+	startNonce string
+	lastSeen   time.Time
 }
 
 type windowHeartbeatPayload struct {
 	WindowID   string `json:"windowId"`
 	SocketName string `json:"socketName"`
 	PID        int    `json:"pid"`
+	StartNonce string `json:"startNonce"`
 	FocusSeq   uint64 `json:"focusSeq"`
 	Title      string `json:"title,omitempty"`
 }
@@ -78,6 +82,9 @@ func readOwnerFile(path string) (OwnerRecord, error) {
 	}
 	if rec.SocketPath == "" || rec.StartNonce == "" || rec.WindowID == "" {
 		return OwnerRecord{}, errors.New("ipc: incomplete owner record")
+	}
+	if rec.Protocol != ownerProtocolVersion {
+		return OwnerRecord{}, ErrIncompatibleOwner
 	}
 	return rec, nil
 }
@@ -106,6 +113,9 @@ func ResolveLiveOwner(ctx context.Context, appDir string) (OwnerRecord, error) {
 func CallOwnerRPC(ctx context.Context, appDir, method string, reqPayload any, outResult any) (string, error) {
 	rec, err := ResolveLiveOwner(ctx, appDir)
 	if err != nil {
+		if errors.Is(err, ErrIncompatibleOwner) {
+			return "incompatible_owner", err
+		}
 		return "gui_required", err
 	}
 	return CallSocketRPCWithCode(ctx, rec.SocketPath, method, reqPayload, outResult)
@@ -197,8 +207,8 @@ func (h *Hub) myOwnerRecord() OwnerRecord {
 		Protocol:   ownerProtocolVersion,
 		WindowID:   h.id,
 		PID:        os.Getpid(),
-		UID:        os.Geteuid(),
 		StartNonce: h.startNonce,
+		UID:        os.Geteuid(),
 		SocketName: h.sockName,
 		SocketPath: h.sockPath,
 		UpdatedAt:  time.Now().Unix(),
@@ -227,6 +237,13 @@ func (h *Hub) TryClaimOwner() bool {
 	if h.isOwner.Load() {
 		h.writeOwnerHeartbeat()
 		return true
+	}
+	if h.ownerLock == nil {
+		lock, ok := acquireOwnerLock(filepath.Join(h.ipcDir, ownerLockName))
+		if !ok {
+			return false
+		}
+		h.ownerLock = lock
 	}
 
 	ownerPath := h.ownerFilePath()
@@ -273,7 +290,8 @@ func (h *Hub) TryClaimOwner() bool {
 			}
 		}
 
-		// Stale owner record — remove it and retry O_EXCL once.
+		// The kernel lock is authoritative. Any record left by a previous
+		// process is stale once this lock has been acquired.
 		_ = os.Remove(ownerPath)
 	}
 	return false
@@ -309,6 +327,8 @@ func (h *Hub) releaseOwnerFile() {
 		_ = os.Remove(ownerPath)
 	}
 	h.isOwner.Store(false)
+	releaseOwnerLock(h.ownerLock)
+	h.ownerLock = nil
 }
 
 func (h *Hub) registerSelfWindow() {
@@ -316,6 +336,7 @@ func (h *Hub) registerSelfWindow() {
 		WindowID:   h.id,
 		SocketName: h.sockName,
 		PID:        os.Getpid(),
+		StartNonce: h.startNonce,
 		FocusSeq:   h.localFocusSeq.Load(),
 	}, h.sockPath)
 }
@@ -354,6 +375,7 @@ func (h *Hub) sendWindowHeartbeatToOwner() {
 		WindowID:   h.id,
 		SocketName: h.sockName,
 		PID:        os.Getpid(),
+		StartNonce: h.startNonce,
 		FocusSeq:   h.localFocusSeq.Load(),
 	}
 	if err := CallSocketRPC(ctx, rec.SocketPath, "window_heartbeat", payload, nil); err != nil {
@@ -402,10 +424,14 @@ func (h *Hub) recordWindowHeartbeat(hb windowHeartbeatPayload, sockPath string) 
 		h.focusCounter++
 		focusOrder = h.focusCounter
 		cur = &registeredWindow{
-			sockPath: sockPath,
+			sockPath:   sockPath,
+			startNonce: hb.StartNonce,
 		}
 		h.windows[hb.WindowID] = cur
 	} else {
+		if (cur.info.PID != 0 && hb.PID != cur.info.PID) || (cur.startNonce != "" && hb.StartNonce != "" && hb.StartNonce != cur.startNonce) || (cur.info.SocketName != "" && hb.SocketName != cur.info.SocketName) {
+			return
+		}
 		focusOrder = cur.info.FocusOrder
 		if hb.FocusSeq > cur.info.FocusSeq {
 			h.focusCounter++

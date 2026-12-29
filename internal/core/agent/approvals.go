@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +34,7 @@ type ApprovalPrompt struct {
 	EndpointID     string         `json:"endpointId"`
 	PathSummary    string         `json:"pathSummary"`
 	RiskLevel      string         `json:"riskLevel"`
+	OpClass        OpClass        `json:"opClass,omitempty"`
 	Details        map[string]any `json:"details,omitempty"`
 	DeadlineUnix   int64          `json:"deadlineUnix"`
 }
@@ -73,8 +75,9 @@ func (m *ApprovalManager) SetTimeout(d time.Duration) {
 	}
 }
 
-func sessionKey(requester, toolName, endpointID string) string {
-	return requester + "\x00" + toolName + "\x00" + endpointID
+func sessionKey(prompt ApprovalPrompt) string {
+	details, _ := json.Marshal(prompt.Details)
+	return strings.Join([]string{prompt.Requester, prompt.ToolName, string(prompt.OpClass), prompt.EndpointID, prompt.PathSummary, prompt.RiskLevel, string(details)}, "\x00")
 }
 
 // Request blocks until the user approves/denies, the approval times out, the
@@ -84,7 +87,7 @@ func (m *ApprovalManager) Request(
 	killGeneration int64,
 	prompt ApprovalPrompt,
 ) (approvalID string, err *Error) {
-	key := sessionKey(prompt.Requester, prompt.ToolName, prompt.EndpointID)
+	key := sessionKey(prompt)
 
 	m.mu.Lock()
 	if killGeneration > m.killGeneration {

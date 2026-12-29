@@ -136,8 +136,11 @@ func (b *Bridge) SetTimeout(d time.Duration) {
 func (b *Bridge) UpdateSnapshot(snap Snapshot) Snapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if snap.Revision <= b.snapshot.Revision {
-		snap.Revision = b.snapshot.Revision + 1
+	if b.hasSnap && snap.Revision < b.snapshot.Revision {
+		return b.snapshot
+	}
+	if !b.hasSnap && snap.Revision == 0 {
+		snap.Revision = 1
 	}
 	if b.windowID != "" {
 		snap.WindowID = b.windowID

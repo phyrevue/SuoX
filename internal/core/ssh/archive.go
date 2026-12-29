@@ -123,6 +123,15 @@ func ExtractShellCommand() string {
 		`IFS= read -r sub; IFS= read -r outname; ` +
 		`cd -- "$dir" || exit 1; ` +
 		`if [ ! -f "./$src" ]; then echo "archive not found: $src" >&2; exit 1; fi; ` +
+		`preflight=0; case "$fmt" in ` +
+		`tar|tar.gz|tar.bz2|tar.xz|tar.zst) ` +
+		`if ! command -v tar >/dev/null 2>&1; then preflight=1; ` +
+		`elif tar -tf "./$src" | while IFS= read -r member; do case "$member" in /*|../*|*/../*|..|*/.. ) exit 1;; esac; done; then :; else preflight=1; fi; ` +
+		`if tar -tvf "./$src" 2>/dev/null | grep -Eq "^[lhbcp]"; then preflight=1; fi ;; ` +
+		`zip) if command -v unzip >/dev/null 2>&1; then ` +
+		`if unzip -Z -1 "./$src" | while IFS= read -r member; do case "$member" in /*|../*|*/../*|..|*/.. ) exit 1;; esac; done; then :; else preflight=1; fi; ` +
+		`else preflight=1; fi ;; ` +
+		`esac; if [ "$preflight" -ne 0 ]; then echo "unsafe archive entries rejected" >&2; exit 1; fi; ` +
 		`created_sub=0; ` +
 		`if [ -n "$sub" ]; then dst="./$sub"; if [ ! -d "$dst" ]; then mkdir -p -- "$dst" || exit 1; created_sub=1; fi; else dst="."; fi; ` +
 		`fail=0; ` +

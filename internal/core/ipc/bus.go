@@ -76,6 +76,7 @@ type Hub struct {
 	handlers   Handlers
 
 	isOwner       atomic.Bool
+	ownerLock     *os.File
 	localFocusSeq atomic.Uint64
 	stopCh        chan struct{}
 
@@ -592,6 +593,9 @@ func (h *Hub) handleRPC(conn net.Conn, msg wireMessage, peer PeerIdentity) {
 		if err := json.Unmarshal(msg.Payload, &hb); err != nil {
 			resp.ErrorCode = "invalid_request"
 			resp.Error = err.Error()
+		} else if peer.PID != hb.PID || hb.StartNonce == "" || !isValidSocketName(hb.SocketName) {
+			resp.ErrorCode = "invalid_request"
+			resp.Error = "heartbeat identity does not match authenticated peer"
 		} else {
 			var sockPath string
 			if isValidSocketName(hb.SocketName) {

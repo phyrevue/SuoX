@@ -71,9 +71,20 @@ type Server struct {
 	tools   []ToolDefinition
 	toolSet map[string]struct{}
 
-	mu         sync.Mutex
-	clientName string
-	writeMu    sync.Mutex
+	mu            sync.Mutex
+	clientName    string
+	writeMu       sync.Mutex
+	cancelMu      sync.Mutex
+	cancels       map[string]context.CancelFunc
+	reqWG         sync.WaitGroup
+	orderMu       sync.Mutex
+	orderCond     *sync.Cond
+	orderNext     uint64
+	orderGiven    uint64
+	toolOrderMu   sync.Mutex
+	toolOrderCond *sync.Cond
+	toolNext      uint64
+	toolGiven     uint64
 }
 
 // NewServer creates an MCP stdio server bound to the given version and Owner invoker.
@@ -86,13 +97,17 @@ func NewServer(version string, invoker Invoker) *Server {
 	for _, t := range catalog {
 		set[t.Name] = struct{}{}
 	}
-	return &Server{
+	s := &Server{
 		version:    version,
 		invoker:    invoker,
 		tools:      catalog,
 		toolSet:    set,
 		clientName: "mcp-client",
+		cancels:    make(map[string]context.CancelFunc),
 	}
+	s.orderCond = sync.NewCond(&s.orderMu)
+	s.toolOrderCond = sync.NewCond(&s.toolOrderMu)
+	return s
 }
 
 type rpcRequest struct {
@@ -128,6 +143,10 @@ type callToolResult struct {
 // Serve reads newline-delimited JSON-RPC 2.0 requests from in and writes responses to out
 // until EOF or ctx cancellation. Diagnostic output is never written to out.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	defer s.reqWG.Wait()
+	if done := ctx.Done(); done != nil {
+		go func() { <-done; s.cancelAll() }()
+	}
 	reader := bufio.NewReaderSize(in, 64*1024)
 	for {
 		if ctx.Err() != nil {
@@ -191,9 +210,16 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 	}
 
 	isNotification := len(bytes.TrimSpace(req.ID)) == 0
-	if req.JSONRPC != "" && req.JSONRPC != "2.0" {
+	seq := uint64(0)
+	if !isNotification {
+		s.orderMu.Lock()
+		seq = s.orderGiven
+		s.orderGiven++
+		s.orderMu.Unlock()
+	}
+	if req.JSONRPC != "2.0" {
 		if !isNotification {
-			_ = s.writeResponse(out, rpcResponse{
+			_ = s.writeResponseOrdered(out, seq, rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Error:   &rpcError{Code: -32600, Message: "invalid jsonrpc version"},
@@ -202,8 +228,61 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 		return
 	}
 
-	// Notifications do not expect responses.
+	if len(bytes.TrimSpace(req.ID)) > 0 {
+		var id any
+		if err := json.Unmarshal(req.ID, &id); err != nil {
+			id = nil
+		}
+		switch id.(type) {
+		case map[string]any, []any:
+			_ = s.writeResponseOrdered(out, seq, rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32600, Message: "request id must be string, number, or null"}})
+			return
+		}
+	}
+	// Notifications do not expect responses, except cancellation which targets
+	// an in-flight request by its canonical JSON id.
+	if req.Method == "notifications/cancelled" {
+		var p struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil {
+			s.cancelRequest(p.RequestID)
+		}
+		return
+	}
 	if strings.HasPrefix(req.Method, "notifications/") {
+		return
+	}
+	if req.Method == "tools/call" {
+		if isNotification {
+			return
+		}
+		callCtx, cancel := context.WithCancel(ctx)
+		key := string(req.ID)
+		s.toolOrderMu.Lock()
+		toolSeq := s.toolGiven
+		s.toolGiven++
+		s.toolOrderMu.Unlock()
+		s.cancelMu.Lock()
+		s.cancels[key] = cancel
+		s.cancelMu.Unlock()
+		s.reqWG.Add(1)
+		go func() {
+			defer s.reqWG.Done()
+			defer cancel()
+			defer func() { s.cancelMu.Lock(); delete(s.cancels, key); s.cancelMu.Unlock() }()
+			s.toolOrderMu.Lock()
+			for toolSeq != s.toolNext {
+				s.toolOrderCond.Wait()
+			}
+			s.toolOrderMu.Unlock()
+			res, e := s.handleToolCall(callCtx, req.Params)
+			s.toolOrderMu.Lock()
+			s.toolNext++
+			s.toolOrderCond.Broadcast()
+			s.toolOrderMu.Unlock()
+			_ = s.writeResponseOrdered(out, seq, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res, Error: e})
+		}()
 		return
 	}
 
@@ -232,12 +311,39 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 	if isNotification {
 		return
 	}
-	_ = s.writeResponse(out, rpcResponse{
+	_ = s.writeResponseOrdered(out, seq, rpcResponse{
 		JSONRPC: "2.0",
 		ID:      req.ID,
 		Result:  res,
 		Error:   rpcErr,
 	})
+}
+
+func (s *Server) cancelRequest(id json.RawMessage) {
+	s.cancelMu.Lock()
+	defer s.cancelMu.Unlock()
+	if c := s.cancels[string(id)]; c != nil {
+		c()
+	}
+}
+
+func (s *Server) cancelAll() {
+	s.cancelMu.Lock()
+	defer s.cancelMu.Unlock()
+	for _, cancel := range s.cancels {
+		cancel()
+	}
+}
+
+func (s *Server) writeResponseOrdered(out io.Writer, seq uint64, resp rpcResponse) error {
+	s.orderMu.Lock()
+	for seq != s.orderNext {
+		s.orderCond.Wait()
+	}
+	s.orderNext++
+	s.orderCond.Broadcast()
+	s.orderMu.Unlock()
+	return s.writeResponse(out, resp)
 }
 
 func (s *Server) handleInitialize(raw json.RawMessage) (any, *rpcError) {
@@ -297,12 +403,17 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, &rpcError{Code: -32602, Message: "tool name is required"}
 	}
 	if _, ok := s.toolSet[toolName]; !ok {
-		return formatToolError(agent.NewError(
-			agent.CodeInvalidRequest,
-			fmt.Sprintf("unknown or unsupported tool %q", toolName),
-			false,
-			nil,
-		)), nil
+		return formatToolError(agent.NewError(agent.CodeInvalidRequest, fmt.Sprintf("unknown or unsupported tool %q", toolName), false, nil)), nil
+	}
+	if _, ok := s.toolSet[toolName]; ok {
+		for _, td := range s.tools {
+			if td.Name == toolName {
+				if msg := validateSchema(td.InputSchema, params.Arguments); msg != "" {
+					return nil, &rpcError{Code: -32602, Message: msg}
+				}
+				break
+			}
+		}
 	}
 
 	var windowExtract struct {
@@ -342,6 +453,29 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (any, 
 		Content: []textContent{{Type: "text", Text: string(encoded)}},
 		IsError: false,
 	}, nil
+}
+
+func validateSchema(schema map[string]any, raw json.RawMessage) string {
+	var obj map[string]json.RawMessage
+	if len(raw) == 0 {
+		obj = map[string]json.RawMessage{}
+	} else if json.Unmarshal(raw, &obj) != nil {
+		return "arguments must be a JSON object"
+	}
+	props, _ := schema["properties"].(map[string]any)
+	for k := range obj {
+		if _, ok := props[k]; !ok {
+			return fmt.Sprintf("unknown argument %q", k)
+		}
+	}
+	if req, ok := schema["required"].([]string); ok {
+		for _, k := range req {
+			if _, exists := obj[k]; !exists {
+				return fmt.Sprintf("missing required argument %q", k)
+			}
+		}
+	}
+	return ""
 }
 
 func formatToolError(aerr *agent.Error) callToolResult {

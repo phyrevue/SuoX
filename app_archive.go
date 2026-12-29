@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"compress/bzip2"
@@ -14,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	sshpool "suox/internal/core/ssh"
@@ -417,9 +419,9 @@ func localExtractArchive(ctx context.Context, dirPath, format, archiveName, targ
 	case "zip":
 		return cleanupEmptySub(localZipExtract(ctx, srcPath, dstDir))
 	case "tar.gz":
-		return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "tar", "-xzf", srcArg, "-C", dstArg))
+		return cleanupEmptySub(safeTarExtract(ctx, srcPath, dstDir, "gz"))
 	case "tar.bz2":
-		return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "tar", "-xjf", srcArg, "-C", dstArg))
+		return cleanupEmptySub(safeTarExtract(ctx, srcPath, dstDir, "bz2"))
 	case "tar.xz":
 		return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "tar", "-xJf", srcArg, "-C", dstArg))
 	case "tar.zst":
@@ -431,7 +433,7 @@ func localExtractArchive(ctx context.Context, dirPath, format, archiveName, targ
 		}
 		return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "tar", "-I", "zstd", "-xf", srcArg, "-C", dstArg))
 	case "tar":
-		return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "tar", "-xf", srcArg, "-C", dstArg))
+		return cleanupEmptySub(safeTarExtract(ctx, srcPath, dstDir, ""))
 	case "gz":
 		return cleanupEmptySub(localStreamDecompressFile(ctx, srcPath, filepath.Join(dstDir, singleOutName), func(r io.Reader) (io.ReadCloser, error) {
 			return gzip.NewReader(r)
@@ -445,26 +447,69 @@ func localExtractArchive(ctx context.Context, dirPath, format, archiveName, targ
 	case "zst":
 		return cleanupEmptySub(localCmdDecompressFile(ctx, dirPath, "zstd", []string{"-dc", srcArg}, filepath.Join(dstDir, singleOutName)))
 	case "7z":
-		bin := "7z"
-		if _, err := exec.LookPath(bin); err != nil {
-			if _, err2 := exec.LookPath("7za"); err2 == nil {
-				bin = "7za"
-			} else {
-				return cleanupEmptySub(fmt.Errorf("missing tool: 7z"))
-			}
-		}
-		return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, bin, "x", "-y", "-o"+dstArg, srcArg))
+		return cleanupEmptySub(safeExternalExtract(ctx, dirPath, srcArg, dstDir, "7z"))
 	case "rar":
-		if _, err := exec.LookPath("unrar"); err == nil {
-			return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "unrar", "x", "-y", "-o+", srcArg, dstArg+"/"))
-		}
-		if _, err := exec.LookPath("unar"); err == nil {
-			return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "unar", "-f", "-o", dstArg, srcArg))
-		}
-		return cleanupEmptySub(fmt.Errorf("missing tool: unrar"))
+		return cleanupEmptySub(safeExternalExtract(ctx, dirPath, srcArg, dstDir, "rar"))
 	default:
 		return cleanupEmptySub(fmt.Errorf("unsupported archive format %q", format))
 	}
+}
+
+func safeExternalExtract(ctx context.Context, workDir, srcArg, dstDir, format string) error {
+	stage, err := os.MkdirTemp(dstDir, ".suox-extract-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	_ = os.Chmod(stage, 0o700)
+	var cmdErr error
+	if format == "7z" {
+		bin := "7z"
+		if _, e := exec.LookPath(bin); e != nil {
+			bin = "7za"
+		}
+		cmdErr = runLocalArchiveCmd(ctx, workDir, bin, "x", "-y", "-o"+stage, srcArg)
+	} else if _, e := exec.LookPath("unrar"); e == nil {
+		cmdErr = runLocalArchiveCmd(ctx, workDir, "unrar", "x", "-y", "-o+", srcArg, stage+"/")
+	} else if _, e := exec.LookPath("unar"); e == nil {
+		cmdErr = runLocalArchiveCmd(ctx, workDir, "unar", "-f", "-o", stage, srcArg)
+	} else {
+		return fmt.Errorf("missing tool for %s", format)
+	}
+	if cmdErr != nil {
+		return cmdErr
+	}
+	if err := filepath.Walk(stage, func(p string, info os.FileInfo, e error) error {
+		if e != nil {
+			return e
+		}
+		if p == stage {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+			return fmt.Errorf("unsafe extracted entry %q", p)
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+			return fmt.Errorf("hardlinked extracted entry %q", p)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	ents, err := os.ReadDir(stage)
+	if err != nil {
+		return err
+	}
+	for _, ent := range ents {
+		target := filepath.Join(dstDir, ent.Name())
+		if _, e := os.Lstat(target); e == nil {
+			return fmt.Errorf("destination exists: %s", ent.Name())
+		}
+		if err := os.Rename(filepath.Join(stage, ent.Name()), target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func localZipExtract(ctx context.Context, srcPath, dstDir string) error {
@@ -481,18 +526,35 @@ func localZipExtract(ctx context.Context, srcPath, dstDir string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if filepath.IsAbs(filepath.FromSlash(f.Name)) || hasArchiveTraversal(f.Name) {
+			return fmt.Errorf("archive entry %q escapes destination directory", f.Name)
+		}
 		targetPath := filepath.Clean(filepath.Join(cleanDst, filepath.FromSlash(f.Name)))
 		if targetPath != cleanDst && !strings.HasPrefix(targetPath, prefix) {
 			return fmt.Errorf("archive entry %q escapes destination directory", f.Name)
 		}
+		if f.Mode()&os.ModeSymlink != 0 || f.Mode()&os.ModeIrregular != 0 || f.Mode()&os.ModeNamedPipe != 0 {
+			return fmt.Errorf("unsafe archive entry %q", f.Name)
+		}
 		if f.FileInfo().IsDir() {
+			if err := ensureNoSymlinkParents(cleanDst, targetPath); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(targetPath, 0o755); err != nil {
 				return err
 			}
 			continue
 		}
+		if err := ensureNoSymlinkParents(cleanDst, filepath.Dir(targetPath)); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return err
+		}
+		if st, err := os.Lstat(targetPath); err == nil {
+			if st.Mode()&os.ModeSymlink != 0 || st.Mode()&os.ModeIrregular != 0 || st.Sys() != nil && st.Sys().(*syscall.Stat_t).Nlink > 1 {
+				return fmt.Errorf("unsafe existing destination %q", targetPath)
+			}
 		}
 		rc, err := f.Open()
 		if err != nil {
@@ -535,6 +597,107 @@ func localZipExtract(ctx context.Context, srcPath, dstDir string) error {
 		}
 		if closeOutErr != nil {
 			return closeOutErr
+		}
+	}
+	return nil
+}
+
+func hasArchiveTraversal(name string) bool {
+	for _, seg := range strings.Split(strings.ReplaceAll(name, "\\", "/"), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureNoSymlinkParents(root, target string) error {
+	root = filepath.Clean(root)
+	target = filepath.Clean(target)
+	if target != root && !strings.HasPrefix(target, root+string(filepath.Separator)) {
+		return fmt.Errorf("path outside destination")
+	}
+	cur := root
+	rel, _ := filepath.Rel(root, target)
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		if seg == "." || seg == "" {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		if st, err := os.Lstat(cur); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink parent %q", cur)
+		}
+	}
+	return nil
+}
+
+func safeTarExtract(ctx context.Context, srcPath, dstDir, compression string) error {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var r io.Reader = f
+	var closeR io.Closer
+	switch compression {
+	case "gz":
+		gz, e := gzip.NewReader(f)
+		if e != nil {
+			return e
+		}
+		r = gz
+		closeR = gz
+	case "bz2":
+		r = bzip2.NewReader(f)
+	}
+	if closeR != nil {
+		defer closeR.Close()
+	}
+	tr := tar.NewReader(r)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		h, e := tr.Next()
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return e
+		}
+		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir {
+			return fmt.Errorf("unsafe tar entry %q", h.Name)
+		}
+		if filepath.IsAbs(filepath.FromSlash(h.Name)) || hasArchiveTraversal(h.Name) {
+			return fmt.Errorf("tar entry %q escapes destination", h.Name)
+		}
+		target := filepath.Clean(filepath.Join(dstDir, filepath.FromSlash(h.Name)))
+		if target != filepath.Clean(dstDir) && !strings.HasPrefix(target, filepath.Clean(dstDir)+string(filepath.Separator)) {
+			return fmt.Errorf("tar entry escapes destination")
+		}
+		if err := ensureNoSymlinkParents(dstDir, filepath.Dir(target)); err != nil {
+			return err
+		}
+		if h.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		out, e := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+		if e != nil {
+			return e
+		}
+		_, e = io.Copy(out, tr)
+		cerr := out.Close()
+		if e != nil {
+			return e
+		}
+		if cerr != nil {
+			return cerr
 		}
 	}
 	return nil

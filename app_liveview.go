@@ -334,7 +334,7 @@ func (a *App) ReadFileAsset(endpointID, baseFilePath, relAssetPath string) (File
 		baseDir := ep.FS.Dir(baseFilePath)
 		// Normalize POSIX-style relative asset paths cleanly for both local and SFTP.
 		cleanRel := path.Clean(strings.ReplaceAll(raw, "\\", "/"))
-		if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "/") {
+		if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") || strings.HasPrefix(cleanRel, "/") {
 			return FileAssetResult{}, errors.New("invalid relative asset path")
 		}
 		// Prevent traversing above the document's parent directory by more than 2 levels
@@ -342,9 +342,30 @@ func (a *App) ReadFileAsset(endpointID, baseFilePath, relAssetPath string) (File
 		targetPath := ep.FS.CleanPath(ep.FS.Join(baseDir, cleanRel))
 		if ep.FS.Kind() == vfs.EndpointLocal {
 			targetPath = filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(cleanRel)))
+			baseEval, berr := filepath.EvalSymlinks(baseDir)
+			if berr != nil {
+				return FileAssetResult{}, berr
+			}
+			targetEval, terr := filepath.EvalSymlinks(targetPath)
+			if terr != nil || (targetEval != baseEval && !strings.HasPrefix(targetEval, baseEval+string(filepath.Separator))) {
+				return FileAssetResult{}, errors.New("asset path is outside document directory")
+			}
+		} else {
+			baseReal, berr := ep.FS.RealPath(ctx, baseDir)
+			if berr != nil {
+				return FileAssetResult{}, errors.New("unable to resolve document directory")
+			}
+			targetReal, terr := ep.FS.RealPath(ctx, targetPath)
+			if terr != nil {
+				return FileAssetResult{}, errors.New("unable to resolve asset path")
+			}
+			baseReal, targetReal = path.Clean(baseReal), path.Clean(targetReal)
+			if targetReal != baseReal && !strings.HasPrefix(targetReal, baseReal+"/") {
+				return FileAssetResult{}, errors.New("asset path is outside document directory")
+			}
 		}
 		lowerTarget := strings.ToLower(filepath.ToSlash(targetPath))
-		if strings.Contains(lowerTarget, "/.ssh/") || strings.HasSuffix(lowerTarget, "/.ssh") {
+		if strings.Contains(lowerTarget, "/.ssh/") || strings.HasSuffix(lowerTarget, "/.ssh") || strings.Contains(lowerTarget, "/.gnupg/") || strings.Contains(lowerTarget, "vault.enc") || strings.HasSuffix(lowerTarget, "/etc/shadow") {
 			return FileAssetResult{}, errors.New("access to sensitive path denied")
 		}
 
