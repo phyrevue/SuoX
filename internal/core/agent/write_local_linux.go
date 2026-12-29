@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"suox/internal/core/vfs"
 )
 
 // openDirNoFollow walks every component of absDir from "/" using openat + O_NOFOLLOW
@@ -48,6 +49,107 @@ func openDirNoFollow(absDir string) (int, error) {
 		dirFD = nextFD
 	}
 	return dirFD, nil
+}
+
+func mkdirNoFollow(path string) error {
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		return errors.New("directory must be absolute")
+	}
+	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	for _, seg := range strings.Split(strings.TrimPrefix(clean, "/"), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if err := unix.Mkdirat(fd, seg, 0o755); err != nil && !errors.Is(err, unix.EEXIST) {
+			return err
+		}
+		next, err := unix.Openat(fd, seg, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		unix.Close(fd)
+		fd = next
+	}
+	return nil
+}
+
+func renameNoReplaceNoFollow(oldPath, newPath string) error {
+	oldDir, oldBase := filepath.Dir(filepath.Clean(oldPath)), filepath.Base(filepath.Clean(oldPath))
+	newDir, newBase := filepath.Dir(filepath.Clean(newPath)), filepath.Base(filepath.Clean(newPath))
+	ofd, err := openDirNoFollow(oldDir)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(ofd)
+	nfd, err := openDirNoFollow(newDir)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(nfd)
+	err = unix.Renameat2(ofd, oldBase, nfd, newBase, unix.RENAME_NOREPLACE)
+	if errors.Is(err, unix.EEXIST) {
+		return vfs.ErrAlreadyExists
+	}
+	return err
+}
+
+func removeNoFollow(path string, recursive bool) error {
+	clean := filepath.Clean(path)
+	parent, base := filepath.Dir(clean), filepath.Base(clean)
+	fd, err := openDirNoFollow(parent)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstatat(fd, base, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return vfs.ErrNotFound
+		}
+		return err
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFLNK || st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return unix.Unlinkat(fd, base, 0)
+	}
+	if !recursive {
+		return unix.Unlinkat(fd, base, unix.AT_REMOVEDIR)
+	}
+	// Recursive removal remains constrained to this descriptor-verified tree.
+	return removeTreeNoFollow(fd, base)
+}
+
+func removeTreeNoFollow(parentFD int, name string) error {
+	child, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(child)
+	entries, err := os.ReadDir(fmt.Sprintf("/proc/self/fd/%d", child))
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if ent.Name() == "." || ent.Name() == ".." {
+			continue
+		}
+		st, err := ent.Info()
+		if err != nil {
+			return err
+		}
+		if st.IsDir() {
+			if err := removeTreeNoFollow(child, ent.Name()); err != nil {
+				return err
+			}
+		} else if err := unix.Unlinkat(child, ent.Name(), 0); err != nil {
+			return err
+		}
+	}
+	return unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
 }
 
 // writeLocalAtomicNoFollow performs a TOCTOU-hardened local atomic write inside

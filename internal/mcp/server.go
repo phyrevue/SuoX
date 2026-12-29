@@ -71,20 +71,16 @@ type Server struct {
 	tools   []ToolDefinition
 	toolSet map[string]struct{}
 
-	mu            sync.Mutex
-	clientName    string
-	writeMu       sync.Mutex
-	cancelMu      sync.Mutex
-	cancels       map[string]context.CancelFunc
-	reqWG         sync.WaitGroup
-	orderMu       sync.Mutex
-	orderCond     *sync.Cond
-	orderNext     uint64
-	orderGiven    uint64
-	toolOrderMu   sync.Mutex
-	toolOrderCond *sync.Cond
-	toolNext      uint64
-	toolGiven     uint64
+	mu         sync.Mutex
+	clientName string
+	writeMu    sync.Mutex
+	cancelMu   sync.Mutex
+	cancels    map[string]context.CancelFunc
+	reqWG      sync.WaitGroup
+	startMu    sync.Mutex
+	startCond  *sync.Cond
+	startNext  uint64
+	startGiven uint64
 }
 
 // NewServer creates an MCP stdio server bound to the given version and Owner invoker.
@@ -105,8 +101,7 @@ func NewServer(version string, invoker Invoker) *Server {
 		clientName: "mcp-client",
 		cancels:    make(map[string]context.CancelFunc),
 	}
-	s.orderCond = sync.NewCond(&s.orderMu)
-	s.toolOrderCond = sync.NewCond(&s.toolOrderMu)
+	s.startCond = sync.NewCond(&s.startMu)
 	return s
 }
 
@@ -138,6 +133,14 @@ type textContent struct {
 type callToolResult struct {
 	Content []textContent `json:"content"`
 	IsError bool          `json:"isError,omitempty"`
+}
+
+type toolStartKey struct{}
+
+func markToolStarted(ctx context.Context) {
+	if f, ok := ctx.Value(toolStartKey{}).(func()); ok {
+		f()
+	}
 }
 
 // Serve reads newline-delimited JSON-RPC 2.0 requests from in and writes responses to out
@@ -210,16 +213,9 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 	}
 
 	isNotification := len(bytes.TrimSpace(req.ID)) == 0
-	seq := uint64(0)
-	if !isNotification {
-		s.orderMu.Lock()
-		seq = s.orderGiven
-		s.orderGiven++
-		s.orderMu.Unlock()
-	}
 	if req.JSONRPC != "2.0" {
 		if !isNotification {
-			_ = s.writeResponseOrdered(out, seq, rpcResponse{
+			_ = s.writeResponse(out, rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Error:   &rpcError{Code: -32600, Message: "invalid jsonrpc version"},
@@ -235,7 +231,7 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 		}
 		switch id.(type) {
 		case map[string]any, []any:
-			_ = s.writeResponseOrdered(out, seq, rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32600, Message: "request id must be string, number, or null"}})
+			_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32600, Message: "request id must be string, number, or null"}})
 			return
 		}
 	}
@@ -258,11 +254,11 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 			return
 		}
 		callCtx, cancel := context.WithCancel(ctx)
-		key := string(req.ID)
-		s.toolOrderMu.Lock()
-		toolSeq := s.toolGiven
-		s.toolGiven++
-		s.toolOrderMu.Unlock()
+		key := strings.TrimSpace(string(req.ID))
+		s.startMu.Lock()
+		startSeq := s.startGiven
+		s.startGiven++
+		s.startMu.Unlock()
 		s.cancelMu.Lock()
 		s.cancels[key] = cancel
 		s.cancelMu.Unlock()
@@ -271,17 +267,25 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 			defer s.reqWG.Done()
 			defer cancel()
 			defer func() { s.cancelMu.Lock(); delete(s.cancels, key); s.cancelMu.Unlock() }()
-			s.toolOrderMu.Lock()
-			for toolSeq != s.toolNext {
-				s.toolOrderCond.Wait()
+			s.startMu.Lock()
+			for startSeq != s.startNext {
+				s.startCond.Wait()
 			}
-			s.toolOrderMu.Unlock()
-			res, e := s.handleToolCall(callCtx, req.Params)
-			s.toolOrderMu.Lock()
-			s.toolNext++
-			s.toolOrderCond.Broadcast()
-			s.toolOrderMu.Unlock()
-			_ = s.writeResponseOrdered(out, seq, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res, Error: e})
+			s.startMu.Unlock()
+			started := false
+			startCall := func() {
+				if started {
+					return
+				}
+				started = true
+				s.startMu.Lock()
+				s.startNext++
+				s.startCond.Broadcast()
+				s.startMu.Unlock()
+			}
+			res, e := s.handleToolCall(context.WithValue(callCtx, toolStartKey{}, startCall), req.Params)
+			startCall()
+			_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res, Error: e})
 		}()
 		return
 	}
@@ -311,7 +315,7 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 	if isNotification {
 		return
 	}
-	_ = s.writeResponseOrdered(out, seq, rpcResponse{
+	_ = s.writeResponse(out, rpcResponse{
 		JSONRPC: "2.0",
 		ID:      req.ID,
 		Result:  res,
@@ -322,7 +326,7 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 func (s *Server) cancelRequest(id json.RawMessage) {
 	s.cancelMu.Lock()
 	defer s.cancelMu.Unlock()
-	if c := s.cancels[string(id)]; c != nil {
+	if c := s.cancels[strings.TrimSpace(string(id))]; c != nil {
 		c()
 	}
 }
@@ -333,17 +337,6 @@ func (s *Server) cancelAll() {
 	for _, cancel := range s.cancels {
 		cancel()
 	}
-}
-
-func (s *Server) writeResponseOrdered(out io.Writer, seq uint64, resp rpcResponse) error {
-	s.orderMu.Lock()
-	for seq != s.orderNext {
-		s.orderCond.Wait()
-	}
-	s.orderNext++
-	s.orderCond.Broadcast()
-	s.orderMu.Unlock()
-	return s.writeResponse(out, resp)
 }
 
 func (s *Server) handleInitialize(raw json.RawMessage) (any, *rpcError) {
@@ -396,19 +389,23 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (any, 
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
+		markToolStarted(ctx)
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("invalid tools/call params: %v", err)}
 	}
 	toolName := strings.TrimSpace(params.Name)
 	if toolName == "" {
+		markToolStarted(ctx)
 		return nil, &rpcError{Code: -32602, Message: "tool name is required"}
 	}
 	if _, ok := s.toolSet[toolName]; !ok {
+		markToolStarted(ctx)
 		return formatToolError(agent.NewError(agent.CodeInvalidRequest, fmt.Sprintf("unknown or unsupported tool %q", toolName), false, nil)), nil
 	}
 	if _, ok := s.toolSet[toolName]; ok {
 		for _, td := range s.tools {
 			if td.Name == toolName {
 				if msg := validateSchema(td.InputSchema, params.Arguments); msg != "" {
+					markToolStarted(ctx)
 					return nil, &rpcError{Code: -32602, Message: msg}
 				}
 				break
@@ -428,8 +425,10 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (any, 
 	s.mu.Unlock()
 
 	if s.invoker == nil {
+		markToolStarted(ctx)
 		return formatToolError(agent.NewError(agent.CodeInternalError, "mcp invoker is not configured", false, nil)), nil
 	}
+	markToolStarted(ctx)
 
 	resp := s.invoker(ctx, agent.ToolCallRequest{
 		ClientName: clientName,

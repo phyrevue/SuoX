@@ -394,11 +394,9 @@ func localExtractArchive(ctx context.Context, dirPath, format, archiveName, targ
 	}
 
 	dstDir := dirPath
-	dstArg := "."
 	createdSub := false
 	if targetDirName != "" {
 		dstDir = filepath.Join(dirPath, targetDirName)
-		dstArg = "./" + targetDirName
 		if _, err := os.Stat(dstDir); errors.Is(err, os.ErrNotExist) {
 			if err := os.MkdirAll(dstDir, 0o755); err != nil {
 				return err
@@ -423,15 +421,12 @@ func localExtractArchive(ctx context.Context, dirPath, format, archiveName, targ
 	case "tar.bz2":
 		return cleanupEmptySub(safeTarExtract(ctx, srcPath, dstDir, "bz2"))
 	case "tar.xz":
-		return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "tar", "-xJf", srcArg, "-C", dstArg))
+		return cleanupEmptySub(safeTarExtractCmd(ctx, srcPath, dstDir, "xz"))
 	case "tar.zst":
 		if _, lookErr := exec.LookPath("zstd"); lookErr != nil {
 			return cleanupEmptySub(fmt.Errorf("missing tool: zstd"))
 		}
-		if localTarSupportsZstdFlag(ctx) {
-			return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "tar", "--zstd", "-xf", srcArg, "-C", dstArg))
-		}
-		return cleanupEmptySub(runLocalArchiveCmd(ctx, dirPath, "tar", "-I", "zstd", "-xf", srcArg, "-C", dstArg))
+		return cleanupEmptySub(safeTarExtractCmd(ctx, srcPath, dstDir, "zstd"))
 	case "tar":
 		return cleanupEmptySub(safeTarExtract(ctx, srcPath, dstDir, ""))
 	case "gz":
@@ -486,11 +481,13 @@ func safeExternalExtract(ctx context.Context, workDir, srcArg, dstDir, format st
 		if p == stage {
 			return nil
 		}
-		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+		if info.Mode()&os.ModeType != 0 && !info.IsDir() {
 			return fmt.Errorf("unsafe extracted entry %q", p)
 		}
-		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
-			return fmt.Errorf("hardlinked extracted entry %q", p)
+		if !info.IsDir() {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+				return fmt.Errorf("hardlinked extracted entry %q", p)
+			}
 		}
 		return nil
 	}); err != nil {
@@ -653,7 +650,38 @@ func safeTarExtract(ctx context.Context, srcPath, dstDir, compression string) er
 	if closeR != nil {
 		defer closeR.Close()
 	}
-	tr := tar.NewReader(r)
+	return safeTarExtractReader(ctx, tar.NewReader(r), dstDir)
+}
+
+func safeTarExtractCmd(ctx context.Context, srcPath, dstDir, decoder string) error {
+	if _, err := exec.LookPath(decoder); err != nil {
+		return fmt.Errorf("missing tool: %s", decoder)
+	}
+	cmd := exec.CommandContext(ctx, decoder, "-dc", srcPath)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	extractErr := safeTarExtractReader(ctx, tar.NewReader(stdout), dstDir)
+	waitErr := cmd.Wait()
+	if extractErr != nil {
+		return extractErr
+	}
+	if waitErr != nil {
+		if stderr.Len() > 0 {
+			return fmt.Errorf("%s", strings.TrimSpace(stderr.String()))
+		}
+		return waitErr
+	}
+	return nil
+}
+
+func safeTarExtractReader(ctx context.Context, tr *tar.Reader, dstDir string) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

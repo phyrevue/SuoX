@@ -234,8 +234,18 @@ func (h *Hub) TryClaimOwner() bool {
 	if h == nil || h.closed.Load() {
 		return false
 	}
+	h.ownerMu.Lock()
+	defer h.ownerMu.Unlock()
+	claimed := false
+	defer func() {
+		if !claimed && h.ownerLock != nil {
+			releaseOwnerLock(h.ownerLock)
+			h.ownerLock = nil
+		}
+	}()
 	if h.isOwner.Load() {
 		h.writeOwnerHeartbeat()
+		claimed = true
 		return true
 	}
 	if h.ownerLock == nil {
@@ -264,6 +274,7 @@ func (h *Hub) TryClaimOwner() bool {
 				if h.handlers.OnOwnerChanged != nil {
 					h.handlers.OnOwnerChanged(true)
 				}
+				claimed = true
 				return true
 			}
 			_ = os.Remove(ownerPath)
@@ -278,6 +289,7 @@ func (h *Hub) TryClaimOwner() bool {
 		if rerr == nil && existing.StartNonce == h.startNonce {
 			h.isOwner.Store(true)
 			h.registerSelfWindow()
+			claimed = true
 			return true
 		}
 		if rerr == nil && existing.SocketPath != "" && existing.SocketPath != h.sockPath {
@@ -322,6 +334,8 @@ func (h *Hub) releaseOwnerFile() {
 	if h == nil || !h.isOwner.Load() {
 		return
 	}
+	h.ownerMu.Lock()
+	defer h.ownerMu.Unlock()
 	ownerPath := h.ownerFilePath()
 	if existing, err := readOwnerFile(ownerPath); err == nil && existing.StartNonce == h.startNonce {
 		_ = os.Remove(ownerPath)
@@ -408,9 +422,9 @@ func (h *Hub) ownerMaintenanceLoop() {
 	}
 }
 
-func (h *Hub) recordWindowHeartbeat(hb windowHeartbeatPayload, sockPath string) {
+func (h *Hub) recordWindowHeartbeat(hb windowHeartbeatPayload, sockPath string) bool {
 	if hb.WindowID == "" {
-		return
+		return false
 	}
 	h.winMu.Lock()
 	defer h.winMu.Unlock()
@@ -429,8 +443,8 @@ func (h *Hub) recordWindowHeartbeat(hb windowHeartbeatPayload, sockPath string) 
 		}
 		h.windows[hb.WindowID] = cur
 	} else {
-		if (cur.info.PID != 0 && hb.PID != cur.info.PID) || (cur.startNonce != "" && hb.StartNonce != "" && hb.StartNonce != cur.startNonce) || (cur.info.SocketName != "" && hb.SocketName != cur.info.SocketName) {
-			return
+		if (cur.info.PID != 0 && hb.PID != cur.info.PID) || (cur.startNonce != "" && hb.StartNonce != cur.startNonce) || (cur.info.SocketName != "" && hb.SocketName != cur.info.SocketName) {
+			return false
 		}
 		focusOrder = cur.info.FocusOrder
 		if hb.FocusSeq > cur.info.FocusSeq {
@@ -451,6 +465,7 @@ func (h *Hub) recordWindowHeartbeat(hb windowHeartbeatPayload, sockPath string) 
 		FocusOrder: focusOrder,
 		Title:      hb.Title,
 	}
+	return true
 }
 
 func (h *Hub) pruneStaleWindows() {

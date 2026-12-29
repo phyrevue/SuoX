@@ -547,7 +547,13 @@ func (s *SftpFS) RenameNoReplace(ctx context.Context, oldPath, newPath string) e
 	if _, err := s.client.Lstat(newPath); err == nil {
 		return ErrAlreadyExists
 	}
-	return mapSftpErr(s.client.Rename(s.CleanPath(oldPath), newPath))
+	if err := s.client.Rename(s.CleanPath(oldPath), newPath); err != nil {
+		if _, lerr := s.client.Lstat(newPath); lerr == nil {
+			return ErrAlreadyExists
+		}
+		return mapSftpErr(err)
+	}
+	return nil
 }
 
 func (s *SftpFS) AtomicReplace(ctx context.Context, oldPath, newPath string) error {

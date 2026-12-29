@@ -76,6 +76,7 @@ type Hub struct {
 	handlers   Handlers
 
 	isOwner       atomic.Bool
+	ownerMu       sync.Mutex
 	ownerLock     *os.File
 	localFocusSeq atomic.Uint64
 	stopCh        chan struct{}
@@ -601,8 +602,12 @@ func (h *Hub) handleRPC(conn net.Conn, msg wireMessage, peer PeerIdentity) {
 			if isValidSocketName(hb.SocketName) {
 				sockPath = filepath.Join(h.ipcDir, hb.SocketName)
 			}
-			h.recordWindowHeartbeat(hb, sockPath)
-			resp.OK = true
+			if h.recordWindowHeartbeat(hb, sockPath) {
+				resp.OK = true
+			} else {
+				resp.ErrorCode = "forbidden"
+				resp.Error = "heartbeat identity is already registered to another window"
+			}
 		}
 	case "running_tasks":
 		resp.OK = true
@@ -636,7 +641,19 @@ func (h *Hub) handleRPC(conn net.Conn, msg wireMessage, peer PeerIdentity) {
 	default:
 		if h.handlers.HandleCustomRPC != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			watchDone := make(chan struct{})
+			go func() {
+				var b [1]byte
+				_, rerr := conn.Read(b[:])
+				if rerr != nil {
+					cancel()
+				}
+				close(watchDone)
+			}()
 			res, errCode, err := h.handlers.HandleCustomRPC(ctx, msg.Method, msg.Payload, peer)
+			_ = conn.SetReadDeadline(time.Now())
+			<-watchDone
+			_ = conn.SetReadDeadline(time.Time{})
 			cancel()
 			if err != nil {
 				resp.ErrorCode = errCode

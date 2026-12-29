@@ -20,9 +20,9 @@ func TestBridgeSnapshotRevisionConflictAndAck(t *testing.T) {
 					OK:        true,
 					Revision:  2,
 					Snapshot: &Snapshot{
-						Revision:     2,
-						ActiveSide:   "right",
-						LeftActiveID: "l1",
+						Revision:      2,
+						ActiveSide:    "right",
+						LeftActiveID:  "l1",
 						RightActiveID: "r1",
 					},
 				})
@@ -89,5 +89,15 @@ func TestBridgeCommandTimeoutReturnsUIUnavailable(t *testing.T) {
 	var wsErr *Error
 	if !errors.As(err, &wsErr) || wsErr.Code != ErrCodeUIUnavailable {
 		t.Fatalf("expected ui_unavailable timeout, got %v", err)
+	}
+}
+
+func TestBridgeRejectsOutOfOrderSnapshot(t *testing.T) {
+	b := NewBridge("win-1", nil)
+	b.UpdateSnapshot(Snapshot{Revision: 10, ActiveSide: "left"})
+	b.UpdateSnapshot(Snapshot{Revision: 12, ActiveSide: "right"})
+	got := b.UpdateSnapshot(Snapshot{Revision: 11, ActiveSide: "left"})
+	if got.Revision != 12 || got.ActiveSide != "right" {
+		t.Fatalf("stale snapshot regressed state: %+v", got)
 	}
 }

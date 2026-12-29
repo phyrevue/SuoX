@@ -130,10 +130,13 @@ func ExtractShellCommand() string {
 		`if tar -tvf "./$src" 2>/dev/null | grep -Eq "^[lhbcp]"; then preflight=1; fi ;; ` +
 		`zip) if command -v unzip >/dev/null 2>&1; then ` +
 		`if unzip -Z -1 "./$src" | while IFS= read -r member; do case "$member" in /*|../*|*/../*|..|*/.. ) exit 1;; esac; done; then :; else preflight=1; fi; ` +
+		`if unzip -Z -v "./$src" 2>/dev/null | grep -Eq "^[[:space:]]*l[-rwx]"; then preflight=1; fi; ` +
 		`else preflight=1; fi ;; ` +
+		`7z|rar) preflight=1 ;; ` +
 		`esac; if [ "$preflight" -ne 0 ]; then echo "unsafe archive entries rejected" >&2; exit 1; fi; ` +
 		`created_sub=0; ` +
 		`if [ -n "$sub" ]; then dst="./$sub"; if [ ! -d "$dst" ]; then mkdir -p -- "$dst" || exit 1; created_sub=1; fi; else dst="."; fi; ` +
+		`finaldst="$dst"; stage="$dst/.suox-extract-$$"; (umask 077; mkdir -- "$stage") || exit 1; dst="$stage"; ` +
 		`fail=0; ` +
 		`case "$fmt" in ` +
 		`tar.gz) if ! command -v tar >/dev/null 2>&1; then echo "missing tool: tar" >&2; fail=127; else tar -xzf "./$src" -C "$dst" || fail=1; fi ;; ` +
@@ -161,7 +164,10 @@ func ExtractShellCommand() string {
 		`else echo "missing tool: unrar" >&2; fail=127; fi ;; ` +
 		`*) echo "unsupported archive format: $fmt" >&2; fail=1 ;; ` +
 		`esac; ` +
-		`if [ "$fail" -ne 0 ]; then if [ "$created_sub" -eq 1 ]; then rmdir -- "$dst" 2>/dev/null || true; fi; exit "$fail"; fi'`
+		`if [ "$fail" -ne 0 ]; then rm -rf -- "$stage"; if [ "$created_sub" -eq 1 ]; then rmdir -- "$finaldst" 2>/dev/null || true; fi; exit "$fail"; fi; ` +
+		`unsafe=$(find "$stage" -type l -print; find "$stage" -type b -print; find "$stage" -type c -print; find "$stage" -type p -print; find "$stage" -type s -print; find "$stage" -type f -links +1 -print); ` +
+		`if [ -n "$unsafe" ]; then rm -rf -- "$stage"; if [ "$created_sub" -eq 1 ]; then rmdir -- "$finaldst" 2>/dev/null || true; fi; echo "unsafe archive entries rejected" >&2; exit 1; fi; ` +
+		`for item in "$stage"/* "$stage"/.[!.]*; do [ -e "$item" ] || continue; name=${item##*/}; target="$finaldst/$name"; if [ -e "$target" ] || [ -L "$target" ]; then rm -rf -- "$stage"; echo "destination exists: $name" >&2; exit 1; fi; mv -- "$item" "$target" || { rm -rf -- "$stage"; exit 1; }; done; rmdir -- "$stage" 2>/dev/null || rm -rf -- "$stage"'`
 }
 
 type limitedBuffer struct {

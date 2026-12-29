@@ -8,7 +8,22 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"suox/internal/core/vfs"
 )
+
+func mkdirNoFollow(path string) error { return os.MkdirAll(path, 0o755) }
+func renameNoReplaceNoFollow(oldPath, newPath string) error {
+	if _, err := os.Lstat(newPath); err == nil {
+		return vfs.ErrAlreadyExists
+	}
+	return os.Rename(oldPath, newPath)
+}
+func removeNoFollow(path string, recursive bool) error {
+	if recursive {
+		return os.RemoveAll(path)
+	}
+	return os.Remove(path)
+}
 
 func writeLocalAtomicNoFollow(targetPath string, data []byte, createOnly bool) error {
 	if info, err := os.Lstat(targetPath); err == nil {

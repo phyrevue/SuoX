@@ -100,26 +100,24 @@ func (h *stubAgentHost) OnActivityChanged(agent.ActivityStatus) {}
 
 func runSession(t *testing.T, srv *Server, requests ...string) []rpcResponse {
 	t.Helper()
-	var in bytes.Buffer
-	for _, r := range requests {
-		in.WriteString(r)
+	resps := make([]rpcResponse, 0, len(requests))
+	for _, request := range requests {
+		var in, out bytes.Buffer
+		in.WriteString(request)
 		in.WriteByte('\n')
-	}
-	var out bytes.Buffer
-	if err := srv.Serve(context.Background(), &in, &out); err != nil {
-		t.Fatalf("Serve failed: %v", err)
-	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) == 1 && lines[0] == "" {
-		return nil
-	}
-	resps := make([]rpcResponse, 0, len(lines))
-	for _, line := range lines {
-		var r rpcResponse
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			t.Fatalf("invalid json response %q: %v", line, err)
+		if err := srv.Serve(context.Background(), &in, &out); err != nil {
+			t.Fatalf("Serve failed: %v", err)
 		}
-		resps = append(resps, r)
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var response rpcResponse
+			if err := json.Unmarshal([]byte(line), &response); err != nil {
+				t.Fatalf("invalid json response %q: %v", line, err)
+			}
+			resps = append(resps, response)
+		}
 	}
 	return resps
 }

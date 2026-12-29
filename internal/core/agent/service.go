@@ -250,7 +250,13 @@ func (s *Service) Call(ctx context.Context, req ToolCallRequest) ToolCallRespons
 	callCtx, cancelCall := context.WithCancel(ctx)
 	defer cancelCall()
 	if genCtx != nil {
-		go func() { select { case <-genCtx.Done(): cancelCall(); case <-callCtx.Done(): } }()
+		go func() {
+			select {
+			case <-genCtx.Done():
+				cancelCall()
+			case <-callCtx.Done():
+			}
+		}()
 	}
 	client := strings.TrimSpace(req.ClientName)
 	if client == "" {
@@ -414,7 +420,9 @@ func (s *Service) dispatch(
 		if err != nil {
 			return nil, err
 		}
-		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
+		}
 		snap, code, werr := s.host.GetWorkspaceState(ctx, req.WindowID, settings.PinnedWindowID)
 		if werr != nil {
 			return nil, NewError(nonEmpty(code, CodeUIUnavailable), werr.Error(), false, nil)
@@ -829,6 +837,9 @@ func (s *Service) dispatch(
 		}
 		unlock := s.lockPath(epID, cleanPath)
 		defer unlock()
+		if _, verr := ValidatePath(ctx, ep.FS, epID, cleanPath, true, rules); verr != nil {
+			return nil, verr
+		}
 		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
 			return nil, gerr
 		}
@@ -871,7 +882,16 @@ func (s *Service) dispatch(
 		}
 		unlock := s.lockPath(epID, cleanPath)
 		defer unlock()
-		if merr := ep.FS.MkdirAll(ctx, cleanPath); merr != nil {
+		if _, verr := ValidatePath(ctx, ep.FS, epID, cleanPath, true, rules); verr != nil {
+			return nil, verr
+		}
+		var merr error
+		if ep.FS.Kind() == vfs.EndpointLocal {
+			merr = mkdirNoFollow(cleanPath)
+		} else {
+			merr = ep.FS.MkdirAll(ctx, cleanPath)
+		}
+		if merr != nil {
 			return nil, NewError(CodeInternalError, merr.Error(), false, nil)
 		}
 		return map[string]any{"created": true, "endpointId": epID, "path": cleanPath}, nil
@@ -910,11 +930,23 @@ func (s *Service) dispatch(
 		}
 		unlock := s.lockPath(epID, cleanOld+"\x00"+cleanNew)
 		defer unlock()
-		if rerr := ep.FS.RenameNoReplace(ctx, cleanOld, cleanNew); rerr != nil {
-			if errors.Is(rerr, vfs.ErrAlreadyExists) {
+		if _, verr := ValidatePath(ctx, ep.FS, epID, cleanOld, true, rules); verr != nil {
+			return nil, verr
+		}
+		if _, verr := ValidatePath(ctx, ep.FS, epID, cleanNew, true, rules); verr != nil {
+			return nil, verr
+		}
+		var renameErr error
+		if ep.FS.Kind() == vfs.EndpointLocal {
+			renameErr = renameNoReplaceNoFollow(cleanOld, cleanNew)
+		} else {
+			renameErr = ep.FS.RenameNoReplace(ctx, cleanOld, cleanNew)
+		}
+		if renameErr != nil {
+			if errors.Is(renameErr, vfs.ErrAlreadyExists) {
 				return nil, NewError(CodeConflict, "destination path already exists", false, nil)
 			}
-			return nil, NewError(CodeInternalError, rerr.Error(), false, nil)
+			return nil, NewError(CodeInternalError, renameErr.Error(), false, nil)
 		}
 		return map[string]any{"renamed": true, "oldPath": cleanOld, "newPath": cleanNew}, nil
 
@@ -955,7 +987,16 @@ func (s *Service) dispatch(
 		}
 		unlock := s.lockPath(epID, cleanPath)
 		defer unlock()
-		if derr := ep.FS.Remove(ctx, cleanPath, args.Recursive); derr != nil && !errors.Is(derr, vfs.ErrNotFound) {
+		if _, verr := ValidatePath(ctx, ep.FS, epID, cleanPath, true, rules); verr != nil {
+			return nil, verr
+		}
+		var derr error
+		if ep.FS.Kind() == vfs.EndpointLocal {
+			derr = removeNoFollow(cleanPath, args.Recursive)
+		} else {
+			derr = ep.FS.Remove(ctx, cleanPath, args.Recursive)
+		}
+		if derr != nil && !errors.Is(derr, vfs.ErrNotFound) {
 			return nil, NewError(CodeInternalError, derr.Error(), false, nil)
 		}
 		return map[string]any{"removed": true, "endpointId": epID, "path": cleanPath}, nil
@@ -1082,7 +1123,9 @@ func (s *Service) dispatch(
 		}
 		tasks := make([]store.TransferTask, 0, len(cleanSrcs))
 		for _, sp := range cleanSrcs {
-			if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
+			if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+				return nil, gerr
+			}
 			t, eerr := s.host.EnqueueTransfer(ctx, transfer.EnqueueRequest{
 				Kind:             args.Kind,
 				SrcEndpoint:      srcEp,
@@ -1122,10 +1165,13 @@ func (s *Service) dispatch(
 		epID := nonEmpty(args.EndpointID, "local")
 		*auditEndpoint = epID
 		*auditPath = path.Join(args.DirPath, args.ArchiveName)
-		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, *auditPath, false, nil, auditPolicy, auditApprovalID); if err != nil {
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, *auditPath, false, nil, auditPolicy, auditApprovalID)
+		if err != nil {
 			return nil, err
 		}
-		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
+		}
 		ep, rerr := s.host.ResolveEndpoint(ctx, epID)
 		if rerr != nil {
 			return nil, NewError(CodeInternalError, rerr.Error(), true, nil)
@@ -1153,10 +1199,13 @@ func (s *Service) dispatch(
 		epID := nonEmpty(args.EndpointID, "local")
 		*auditEndpoint = epID
 		*auditPath = args.ArchivePath
-		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, args.ArchivePath, false, nil, auditPolicy, auditApprovalID); if err != nil {
+		settings, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpWrite, epID, args.ArchivePath, false, nil, auditPolicy, auditApprovalID)
+		if err != nil {
 			return nil, err
 		}
-		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
+		}
 		ep, rerr := s.host.ResolveEndpoint(ctx, epID)
 		if rerr != nil {
 			return nil, NewError(CodeInternalError, rerr.Error(), true, nil)
@@ -1261,7 +1310,9 @@ func (s *Service) dispatch(
 		if err != nil {
 			return nil, err
 		}
-		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil { return nil, gerr }
+		if gerr := s.CheckGeneration(settings.KillGeneration); gerr != nil {
+			return nil, gerr
+		}
 		if _, rSite, _, lerr := s.loadSettingsAndSite(args.RightEndpoint); lerr != nil {
 			return nil, lerr
 		} else if _, perr := EvaluateOperation(settings, OpDestructive, args.RightEndpoint, rSite, true); perr != nil {

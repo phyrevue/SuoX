@@ -265,3 +265,30 @@ func TestServicePolicyApprovalsKillSwitchAndAudit(t *testing.T) {
 		t.Fatalf("expected >=3 audit log entries, got %d err=%v", len(audit), err)
 	}
 }
+
+func TestEvaluateOperationCapabilityMatrix(t *testing.T) {
+	ops := []OpClass{OpRead, OpUI, OpTransfer, OpWrite, OpDestructive, OpControl}
+	for _, tier := range []store.AgentTier{store.AgentTierReadOnly, store.AgentTierReadTransfer, store.AgentTierFullApproval} {
+		for _, op := range ops {
+			settings := store.AgentSettings{Enabled: true, Tier: tier, AllowLocal: true}
+			dec, err := EvaluateOperation(settings, op, "", nil, false)
+			allowed := false
+			approval := false
+			switch tier {
+			case store.AgentTierReadOnly:
+				allowed = op == OpRead
+			case store.AgentTierReadTransfer:
+				allowed = op == OpRead || op == OpUI || op == OpTransfer
+			case store.AgentTierFullApproval:
+				allowed = op == OpRead || op == OpUI || op == OpWrite || op == OpDestructive || op == OpControl
+				approval = op == OpWrite || op == OpDestructive || op == OpControl
+				if op == OpTransfer {
+					allowed = true
+				}
+			}
+			if allowed != (err == nil && dec.Allowed) || approval != dec.RequiresApproval {
+				t.Errorf("tier=%s op=%s decision=%+v err=%v", tier, op, dec, err)
+			}
+		}
+	}
+}

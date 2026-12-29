@@ -239,11 +239,6 @@ func ValidatePath(
 	if symErr != nil {
 		return "", symErr
 	}
-	if fs.Kind() != vfs.EndpointLocal && len(activeRules) > 0 {
-		if rp, err := fs.RealPath(ctx, cleanPath); err != nil || rp == "" {
-			return "", NewError(CodePathOutOfScope, "unable to canonically resolve remote path", false, map[string]any{"path": cleanPath})
-		}
-	}
 	if isSensitivePath(filepath.ToSlash(canonical)) {
 		return "", NewError(CodePathOutOfScope, "resolved target points to a blocked sensitive path", false, map[string]any{"path": cleanPath})
 	}
@@ -261,6 +256,8 @@ func ValidatePath(
 				if evalP, err := evalDeepestLocal(filepath.FromSlash(prefix)); err == nil {
 					resolvedPrefix = filepath.ToSlash(evalP)
 				}
+			} else if evalP, evalErr := evalDeepestRemote(ctx, fs, prefix, false); evalErr == nil {
+				resolvedPrefix = evalP
 			}
 			if pathWithinPrefix(filepath.ToSlash(canonical), resolvedPrefix) &&
 				pathWithinPrefix(filepath.ToSlash(cleanPath), prefix) {
@@ -323,19 +320,49 @@ func resolveCanonicalPath(ctx context.Context, fs vfs.FileSystem, cleanPath stri
 			return "", err
 		}
 	}
-	if rp, err := fs.RealPath(ctx, cleanPath); err == nil && rp != "" {
-		return path.Clean(rp), nil
+	if canonical, err := evalDeepestRemote(ctx, fs, cleanPath, requireWrite); err == nil {
+		return canonical, nil
 	}
-	// A remote canonical path is required for existing paths and for any
-	// allowlisted operation. The caller performs lexical checks before this
-	// point, so falling back to a lexical path would permit symlink escapes.
-	if _, err := fs.Stat(ctx, cleanPath); err == nil || !errors.Is(err, vfs.ErrNotFound) {
-		return "", NewError(CodePathOutOfScope, "unable to canonically resolve remote path", false, map[string]any{"path": cleanPath})
+	return "", NewError(CodePathOutOfScope, "unable to canonically resolve remote path", false, map[string]any{"path": cleanPath})
+}
+
+// evalDeepestRemote resolves the deepest existing ancestor and appends any
+// non-existing tail, preserving canonical containment for create operations.
+func evalDeepestRemote(ctx context.Context, fs vfs.FileSystem, cleanPath string, requireWrite bool) (string, error) {
+	cur := path.Clean(cleanPath)
+	var tail []string
+	for {
+		if rp, err := fs.RealPath(ctx, cur); err == nil && rp != "" {
+			if requireWrite {
+				for check := cleanPath; ; check = path.Dir(check) {
+					if st, serr := fs.Stat(ctx, check); serr == nil && st.IsSymlink {
+						return "", errors.New("remote symlink component")
+					}
+					if check == cur || check == "/" {
+						break
+					}
+				}
+			}
+			if len(tail) == 0 {
+				return path.Clean(rp), nil
+			}
+			return path.Clean(path.Join(append([]string{path.Clean(rp)}, tail...)...)), nil
+		}
+		if st, err := fs.Stat(ctx, cur); err == nil {
+			if requireWrite && st.IsSymlink {
+				return "", errors.New("remote symlink component")
+			}
+			return "", errors.New("canonical resolution failed for existing path")
+		} else if !errors.Is(err, vfs.ErrNotFound) {
+			return "", err
+		}
+		parent := path.Dir(cur)
+		if parent == cur {
+			return "", errors.New("no canonical ancestor")
+		}
+		tail = append([]string{path.Base(cur)}, tail...)
+		cur = parent
 	}
-	if requireWrite {
-		return "", NewError(CodePathOutOfScope, "unable to canonically resolve remote path", false, map[string]any{"path": cleanPath})
-	}
-	return cleanPath, nil
 }
 
 func rejectLocalSymlinkComponents(cleanPath string) *Error {

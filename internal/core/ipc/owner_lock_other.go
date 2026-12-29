@@ -13,6 +13,8 @@ func acquireOwnerLock(path string) (*os.File, bool) {
 }
 func releaseOwnerLock(f *os.File) {
 	if f != nil {
+		name := f.Name()
 		_ = f.Close()
+		_ = os.Remove(name)
 	}
 }
