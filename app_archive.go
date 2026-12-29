@@ -657,7 +657,9 @@ func safeTarExtractCmd(ctx context.Context, srcPath, dstDir, decoder string) err
 	if _, err := exec.LookPath(decoder); err != nil {
 		return fmt.Errorf("missing tool: %s", decoder)
 	}
-	cmd := exec.CommandContext(ctx, decoder, "-dc", srcPath)
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, decoder, "-dc", srcPath)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -667,7 +669,11 @@ func safeTarExtractCmd(ctx context.Context, srcPath, dstDir, decoder string) err
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	extractErr := safeTarExtractReader(ctx, tar.NewReader(stdout), dstDir)
+	extractErr := safeTarExtractReader(cmdCtx, tar.NewReader(stdout), dstDir)
+	if extractErr != nil {
+		cancel()
+		_ = stdout.Close()
+	}
 	waitErr := cmd.Wait()
 	if extractErr != nil {
 		return extractErr
@@ -693,7 +699,7 @@ func safeTarExtractReader(ctx context.Context, tr *tar.Reader, dstDir string) er
 		if e != nil {
 			return e
 		}
-		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir {
+		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA && h.Typeflag != tar.TypeDir {
 			return fmt.Errorf("unsafe tar entry %q", h.Name)
 		}
 		if filepath.IsAbs(filepath.FromSlash(h.Name)) || hasArchiveTraversal(h.Name) {

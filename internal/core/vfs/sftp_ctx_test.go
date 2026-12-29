@@ -147,3 +147,37 @@ func TestCheckAliveFailsFastOnDeadConnection(t *testing.T) {
 
 var _ io.ReadCloser = (*ctxFile)(nil)
 var _ WriteAtCloser = (*ctxFile)(nil)
+
+func TestCtxFileAwaitBoundedOnHungOp(t *testing.T) {
+	orig := ctxFileGraceTimeout
+	ctxFileGraceTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { ctxFileGraceTimeout = orig })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var aborted atomic.Bool
+	unblock := make(chan struct{})
+	defer close(unblock)
+
+	cf := &ctxFile{
+		ctx: ctx,
+		abort: func() {
+			aborted.Store(true)
+		},
+	}
+	cancel()
+
+	start := time.Now()
+	_, err := cf.await(func() (int, error) {
+		<-unblock
+		return 0, io.EOF
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if !aborted.Load() {
+		t.Fatal("expected abort callback to run after grace window")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("expected bounded return, took %v", elapsed)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -420,4 +422,113 @@ func decodeToolResult(t *testing.T, resp rpcResponse) callToolResult {
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestMCPProtocolStrictnessSchemaParityAndCancellation(t *testing.T) {
+	// 1. Verify write_file description reflects agent.MaxWriteFileBytes and compress enum has all 5 formats.
+	wantSize := fmt.Sprintf("%d MiB", agent.MaxWriteFileBytes/(1024*1024))
+	foundWrite, foundCompress := false, false
+	for _, td := range ToolCatalog() {
+		if td.Name == "write_file" {
+			foundWrite = true
+			if !strings.Contains(td.Description, wantSize) {
+				t.Fatalf("write_file description %q missing %q", td.Description, wantSize)
+			}
+		}
+		if td.Name == "compress" {
+			foundCompress = true
+			props := td.InputSchema["properties"].(map[string]any)
+			fmtProp := props["format"].(map[string]any)
+			enumVals := fmtProp["enum"].([]string)
+			if len(enumVals) != 5 {
+				t.Fatalf("expected 5 compress formats, got %v", enumVals)
+			}
+		}
+	}
+	if !foundWrite || !foundCompress {
+		t.Fatal("missing write_file or compress in catalog")
+	}
+
+	// 2. Strict JSON-RPC 2.0 validation: missing jsonrpc, object id, unknown tool arg, missing required arg.
+	srv := NewServer("0.2.0", func(ctx context.Context, req agent.ToolCallRequest) agent.ToolCallResponse {
+		return agent.ToolCallResponse{OK: true, Result: map[string]any{"ok": true}}
+	})
+	resps := runSession(t, srv,
+		`{"id":1,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":{"bad":true},"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_dir","arguments":{"path":"/tmp","unknown_arg":1}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_dir","arguments":{}}}`,
+	)
+	if len(resps) != 4 {
+		t.Fatalf("expected 4 error responses, got %d", len(resps))
+	}
+	if resps[0].Error == nil || resps[0].Error.Code != -32600 {
+		t.Fatalf("missing jsonrpc must return -32600, got %+v", resps[0])
+	}
+	if resps[1].Error == nil || resps[1].Error.Code != -32600 {
+		t.Fatalf("object id must return -32600, got %+v", resps[1])
+	}
+	if resps[2].Error == nil || resps[2].Error.Code != -32602 {
+		t.Fatalf("unknown arg must return -32602, got %+v", resps[2])
+	}
+	if resps[3].Error == nil || resps[3].Error.Code != -32602 {
+		t.Fatalf("missing required arg must return -32602, got %+v", resps[3])
+	}
+
+	// 3. Concurrent dispatch & notifications/cancelled: ping succeeds while blocked tools/call is waiting,
+	//    then notifications/cancelled unblocks the stuck tool call promptly.
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	srv2 := NewServer("0.2.0", func(ctx context.Context, req agent.ToolCallRequest) agent.ToolCallResponse {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		return agent.ToolCallResponse{OK: false, Error: agent.NewError(agent.CodeKilled, "canceled", false, nil)}
+	})
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- srv2.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	dec := json.NewDecoder(outR)
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_sites","arguments":{}}}`+"\n")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tool call did not start")
+	}
+
+	// Ping MUST respond immediately without waiting behind blocked tools/call id=10.
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":11,"method":"ping"}`+"\n")
+	var pingResp rpcResponse
+	if err := dec.Decode(&pingResp); err != nil {
+		t.Fatalf("decode ping response: %v", err)
+	}
+	if string(bytes.TrimSpace(pingResp.ID)) != "11" || pingResp.Error != nil {
+		t.Fatalf("expected immediate ping response id=11, got %+v", pingResp)
+	}
+
+	// Send notifications/cancelled for id=10 and verify it cancels promptly.
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":10}}`+"\n")
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("notifications/cancelled did not cancel in-flight tool call")
+	}
+
+	var cancelResp rpcResponse
+	if err := dec.Decode(&cancelResp); err != nil {
+		t.Fatalf("decode canceled tool response: %v", err)
+	}
+	if string(bytes.TrimSpace(cancelResp.ID)) != "10" {
+		t.Fatalf("expected canceled tool response id=10, got %+v", cancelResp)
+	}
+	_ = inW.Close()
+	if err := <-serveDone; err != nil {
+		t.Fatalf("Serve returned error: %v", err)
+	}
 }

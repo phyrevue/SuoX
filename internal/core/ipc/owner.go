@@ -94,6 +94,9 @@ func readOwnerFile(path string) (OwnerRecord, error) {
 func ResolveLiveOwner(ctx context.Context, appDir string) (OwnerRecord, error) {
 	rec, err := ReadOwner(appDir)
 	if err != nil {
+		if errors.Is(err, ErrIncompatibleOwner) {
+			return OwnerRecord{}, err
+		}
 		return OwnerRecord{}, ErrNoOwner
 	}
 	if rec.UID != os.Geteuid() {
@@ -102,6 +105,9 @@ func ResolveLiveOwner(ctx context.Context, appDir string) (OwnerRecord, error) {
 	var pong OwnerRecord
 	if err := CallSocketRPC(ctx, rec.SocketPath, "ping_owner", nil, &pong); err != nil {
 		return OwnerRecord{}, fmt.Errorf("%w: %v", ErrNoOwner, err)
+	}
+	if pong.Protocol != ownerProtocolVersion {
+		return OwnerRecord{}, ErrIncompatibleOwner
 	}
 	if pong.StartNonce != rec.StartNonce || pong.PID != rec.PID {
 		return OwnerRecord{}, ErrNoOwner

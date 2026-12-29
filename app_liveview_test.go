@@ -164,4 +164,24 @@ func TestReadFileAssetValidation(t *testing.T) {
 	if _, err := app.ReadFileAsset("local", docPath, "./script.svg"); err == nil {
 		t.Fatal("expected svg asset to be rejected")
 	}
+
+	// P1 #13: Relative traversal and symlink escapes outside document directory must be rejected.
+	outsidePNG := filepath.Join(filepath.Dir(dir), "outside_secret.png")
+	if err := os.WriteFile(outsidePNG, pngBytes, 0o600); err != nil {
+		t.Fatalf("write outside png: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(outsidePNG) })
+	if res, err := app.ReadFileAsset("local", docPath, "../outside_secret.png"); err == nil || res.DataBase64 != "" {
+		t.Fatalf("expected parent traversal asset to be rejected with zero bytes, got %+v err=%v", res, err)
+	}
+	if res, err := app.ReadFileAsset("local", docPath, "plots/../../outside_secret.png"); err == nil || res.DataBase64 != "" {
+		t.Fatalf("expected nested traversal asset to be rejected with zero bytes, got %+v err=%v", res, err)
+	}
+	symlinkPNG := filepath.Join(imgDir, "escape.png")
+	if err := os.Symlink(outsidePNG, symlinkPNG); err != nil {
+		t.Fatalf("create symlink png: %v", err)
+	}
+	if res, err := app.ReadFileAsset("local", docPath, "./plots/escape.png"); err == nil || res.DataBase64 != "" {
+		t.Fatalf("expected symlink escape asset to be rejected with zero bytes, got %+v err=%v", res, err)
+	}
 }

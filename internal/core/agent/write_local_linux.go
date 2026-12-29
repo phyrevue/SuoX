@@ -60,7 +60,11 @@ func mkdirNoFollow(path string) error {
 	if err != nil {
 		return err
 	}
-	defer unix.Close(fd)
+	defer func() {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+	}()
 	for _, seg := range strings.Split(strings.TrimPrefix(clean, "/"), "/") {
 		if seg == "" || seg == "." {
 			continue
@@ -72,7 +76,7 @@ func mkdirNoFollow(path string) error {
 		if err != nil {
 			return err
 		}
-		unix.Close(fd)
+		_ = unix.Close(fd)
 		fd = next
 	}
 	return nil

@@ -589,6 +589,8 @@ type ioResult struct {
 	err error
 }
 
+var ctxFileGraceTimeout = 2 * time.Second
+
 func (c *ctxFile) await(op func() (int, error)) (int, error) {
 	ch := make(chan ioResult, 1)
 	go func() {
@@ -599,16 +601,18 @@ func (c *ctxFile) await(op func() (int, error)) (int, error) {
 	case r := <-ch:
 		return r.n, r.err
 	case <-c.ctx.Done():
-		go func() { _ = c.f.Close() }()
+		if c.f != nil {
+			go func() { _ = c.f.Close() }()
+		}
 		select {
 		case <-ch:
-		case <-time.After(2 * time.Second):
+		case <-time.After(ctxFileGraceTimeout):
 			if c.abort != nil {
 				c.abort()
 			}
 			select {
 			case <-ch:
-			case <-time.After(2 * time.Second):
+			case <-time.After(ctxFileGraceTimeout):
 			}
 		}
 		return 0, c.ctx.Err()
