@@ -1094,12 +1094,34 @@ func (s *Service) dispatch(
 		return map[string]any{"extractedTo": dst}, nil
 
 	case "compare_directories":
-		var args syncdiff.CompareRequest
-		if err := decodeArgs(req.Args, &args); err != nil {
+		var rawArgs struct {
+			LeftEndpoint  string `json:"left_endpoint"`
+			LeftDir       string `json:"left_dir"`
+			RightEndpoint string `json:"right_endpoint"`
+			RightDir      string `json:"right_dir"`
+			Recursive     bool   `json:"recursive"`
+			IncludeHidden bool   `json:"include_hidden"`
+			CompareHash   bool   `json:"compare_hash"`
+			// CamelCase aliases for backwards compatibility with syncdiff.CompareRequest
+			LeftEndpointC  string `json:"leftEndpoint"`
+			LeftDirC       string `json:"leftDir"`
+			RightEndpointC string `json:"rightEndpoint"`
+			RightDirC      string `json:"rightDir"`
+			IncludeHiddenC bool   `json:"includeHidden"`
+			CompareHashC   bool   `json:"compareHash"`
+		}
+		if err := decodeArgs(req.Args, &rawArgs); err != nil {
 			return nil, err
 		}
-		args.LeftEndpoint = nonEmpty(args.LeftEndpoint, "local")
-		args.RightEndpoint = nonEmpty(args.RightEndpoint, "local")
+		args := syncdiff.CompareRequest{
+			LeftEndpoint:  nonEmpty(nonEmpty(rawArgs.LeftEndpoint, rawArgs.LeftEndpointC), "local"),
+			LeftDir:       nonEmpty(rawArgs.LeftDir, rawArgs.LeftDirC),
+			RightEndpoint: nonEmpty(nonEmpty(rawArgs.RightEndpoint, rawArgs.RightEndpointC), "local"),
+			RightDir:      nonEmpty(rawArgs.RightDir, rawArgs.RightDirC),
+			Recursive:     rawArgs.Recursive,
+			IncludeHidden: rawArgs.IncludeHidden || rawArgs.IncludeHiddenC,
+			CompareHash:   rawArgs.CompareHash || rawArgs.CompareHashC,
+		}
 		*auditEndpoint = args.LeftEndpoint + " <-> " + args.RightEndpoint
 		*auditPath = args.LeftDir + " <-> " + args.RightDir
 		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpRead, args.LeftEndpoint, args.LeftDir, false, nil, auditPolicy, auditApprovalID); err != nil {
@@ -1108,6 +1130,26 @@ func (s *Service) dispatch(
 		if _, err := s.authorize(ctx, client, req.Tool, req.WindowID, OpRead, args.RightEndpoint, args.RightDir, false, nil, auditPolicy, auditApprovalID); err != nil {
 			return nil, err
 		}
+		leftEp, rerr := s.host.ResolveEndpoint(ctx, args.LeftEndpoint)
+		if rerr != nil {
+			return nil, NewError(CodeInternalError, rerr.Error(), true, nil)
+		}
+		rightEp, rerr := s.host.ResolveEndpoint(ctx, args.RightEndpoint)
+		if rerr != nil {
+			return nil, NewError(CodeInternalError, rerr.Error(), true, nil)
+		}
+		_, _, leftRules, _ := s.loadSettingsAndSite(args.LeftEndpoint)
+		_, _, rightRules, _ := s.loadSettingsAndSite(args.RightEndpoint)
+		cleanLeft, verr := ValidatePath(ctx, leftEp.FS, args.LeftEndpoint, args.LeftDir, false, leftRules)
+		if verr != nil {
+			return nil, verr
+		}
+		cleanRight, verr := ValidatePath(ctx, rightEp.FS, args.RightEndpoint, args.RightDir, false, rightRules)
+		if verr != nil {
+			return nil, verr
+		}
+		args.LeftDir = cleanLeft
+		args.RightDir = cleanRight
 		sum, cerr := s.host.CompareDirectories(ctx, args)
 		if cerr != nil {
 			return nil, NewError(CodeInternalError, cerr.Error(), true, nil)
@@ -1145,7 +1187,30 @@ func (s *Service) dispatch(
 		} else if _, perr := EvaluateOperation(settings, OpDestructive, args.RightEndpoint, rSite, true); perr != nil {
 			return nil, perr
 		}
-		tasks, serr := s.host.ExecuteSyncPlan(ctx, args.LeftEndpoint, args.LeftDir, args.RightEndpoint, args.RightDir, args.Direction, args.Entries)
+		leftEp, rerr := s.host.ResolveEndpoint(ctx, args.LeftEndpoint)
+		if rerr != nil {
+			return nil, NewError(CodeInternalError, rerr.Error(), true, nil)
+		}
+		rightEp, rerr := s.host.ResolveEndpoint(ctx, args.RightEndpoint)
+		if rerr != nil {
+			return nil, NewError(CodeInternalError, rerr.Error(), true, nil)
+		}
+		_, _, leftRules, _ := s.loadSettingsAndSite(args.LeftEndpoint)
+		_, _, rightRules, _ := s.loadSettingsAndSite(args.RightEndpoint)
+		cleanLeft, verr := ValidatePath(ctx, leftEp.FS, args.LeftEndpoint, args.LeftDir, true, leftRules)
+		if verr != nil {
+			return nil, verr
+		}
+		cleanRight, verr := ValidatePath(ctx, rightEp.FS, args.RightEndpoint, args.RightDir, true, rightRules)
+		if verr != nil {
+			return nil, verr
+		}
+		for _, entry := range args.Entries {
+			if hasRawTraversal(entry.RelPath) {
+				return nil, NewError(CodePathOutOfScope, "sync entry contains forbidden path traversal", false, map[string]any{"relPath": entry.RelPath})
+			}
+		}
+		tasks, serr := s.host.ExecuteSyncPlan(ctx, args.LeftEndpoint, cleanLeft, args.RightEndpoint, cleanRight, args.Direction, args.Entries)
 		if serr != nil {
 			return nil, NewError(CodeInternalError, serr.Error(), true, nil)
 		}

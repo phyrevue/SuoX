@@ -153,13 +153,42 @@ func migrateLegacyFilesIntoDir(legacyDir, newDir string) {
 	_ = os.Remove(legacyDir)
 }
 
-func (a *App) startup(ctx context.Context) {
+func resolveConfigRootDir() string {
 	cfgDir, err := os.UserConfigDir()
 	if err != nil || cfgDir == "" {
 		home, _ := os.UserHomeDir()
 		cfgDir = filepath.Join(home, ".config")
 	}
-	appDir, dbPath := resolveAndMigrateAppStorage(cfgDir)
+	return cfgDir
+}
+
+func resolveDefaultAppStorage() (appDir, dbPath string) {
+	if override := strings.TrimSpace(os.Getenv("SUOX_CONFIG_DIR")); override != "" {
+		return override, filepath.Join(override, "suox.db")
+	}
+	return resolveAndMigrateAppStorage(resolveConfigRootDir())
+}
+
+// resolveAppDirReadOnly resolves the SuoX profile directory without performing
+// any directory migration or write side effects (used by `suox mcp`).
+func resolveAppDirReadOnly() string {
+	if override := strings.TrimSpace(os.Getenv("SUOX_CONFIG_DIR")); override != "" {
+		return override
+	}
+	cfgDir := resolveConfigRootDir()
+	newDir := filepath.Join(cfgDir, "suox")
+	if _, err := os.Stat(newDir); err == nil {
+		return newDir
+	}
+	legacyDir := filepath.Join(cfgDir, "tuu-sftp")
+	if _, err := os.Stat(legacyDir); err == nil {
+		return legacyDir
+	}
+	return newDir
+}
+
+func (a *App) startup(ctx context.Context) {
+	appDir, dbPath := resolveDefaultAppStorage()
 	a.startupWithStorage(ctx, appDir, dbPath)
 }
 

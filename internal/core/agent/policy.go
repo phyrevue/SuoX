@@ -205,6 +205,36 @@ func ValidatePath(
 		return "", NewError(CodePathOutOfScope, "access to sensitive system or credential path is blocked", false, map[string]any{"path": cleanPath})
 	}
 
+	// Collect active rules for this endpoint and reject out-of-scope paths lexically
+	// before touching the filesystem (prevents existence/symlink probing outside allowlist).
+	activeRules := make([]store.AgentPathRule, 0, len(rules))
+	for _, r := range rules {
+		if r.Enabled && r.EndpointID == endpointID {
+			activeRules = append(activeRules, r)
+		}
+	}
+	if len(activeRules) > 0 {
+		lexicalMatched := false
+		for _, r := range activeRules {
+			if requireWrite && !strings.Contains(r.OpMask, "w") {
+				continue
+			}
+			prefix := path.Clean(strings.ReplaceAll(r.PathPrefix, "\\", "/"))
+			if pathWithinPrefix(filepath.ToSlash(cleanPath), prefix) {
+				lexicalMatched = true
+				break
+			}
+		}
+		if !lexicalMatched {
+			return "", NewError(
+				CodePathOutOfScope,
+				fmt.Sprintf("path %q is outside configured Agent allowlist for %s", cleanPath, endpointID),
+				false,
+				map[string]any{"endpointId": endpointID, "path": cleanPath},
+			)
+		}
+	}
+
 	// Resolve canonical path (defending against symlink escapes).
 	canonical, symErr := resolveCanonicalPath(ctx, fs, cleanPath, requireWrite)
 	if symErr != nil {
@@ -214,13 +244,7 @@ func ValidatePath(
 		return "", NewError(CodePathOutOfScope, "resolved target points to a blocked sensitive path", false, map[string]any{"path": cleanPath})
 	}
 
-	// If active path rules exist for this endpoint, enforce strict prefix containment.
-	activeRules := make([]store.AgentPathRule, 0, len(rules))
-	for _, r := range rules {
-		if r.Enabled && r.EndpointID == endpointID {
-			activeRules = append(activeRules, r)
-		}
-	}
+	// Re-verify canonical resolved path containment against active allowlist rules.
 	if len(activeRules) > 0 {
 		matched := false
 		for _, r := range activeRules {
