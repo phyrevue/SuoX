@@ -19,20 +19,20 @@ interface SyncDiffModalProps {
   onSyncStarted: (count: number) => void;
 }
 
-function statusMeta(st: DiffStatus): { key: I18nKey; cls: string } {
+function statusMeta(st: DiffStatus): { key: I18nKey; dot?: string } {
   switch (st) {
     case 'left_only':
-      return { key: 'diffLeftOnly', cls: 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/40' };
+      return { key: 'diffLeftOnly', dot: 'var(--accent)' };
     case 'right_only':
-      return { key: 'diffRightOnly', cls: 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/40' };
+      return { key: 'diffRightOnly', dot: 'var(--status-info)' };
     case 'left_newer':
-      return { key: 'diffLeftNewer', cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40' };
+      return { key: 'diffLeftNewer', dot: 'var(--status-ok)' };
     case 'right_newer':
-      return { key: 'diffRightNewer', cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40' };
+      return { key: 'diffRightNewer', dot: 'var(--status-warn)' };
     case 'different':
-      return { key: 'diffDifferent', cls: 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/40' };
+      return { key: 'diffDifferent', dot: 'var(--status-danger)' };
     default:
-      return { key: 'diffSame', cls: 'bg-slate-500/15 text-[var(--text-muted)] border-slate-500/30' };
+      return { key: 'diffSame' };
   }
 }
 
@@ -153,7 +153,7 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border-subtle)]">
           <div className="flex items-center gap-2 text-sm font-semibold">
-            <GitCompare className="w-4 h-4 text-blue-500" />
+            <GitCompare className="w-4 h-4 text-[var(--text-muted)]" />
             <span>{t('syncTitle')}</span>
           </div>
           <button onClick={onClose} className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]">
@@ -164,25 +164,25 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
         {/* Endpoints Summary & Controls */}
         <div className="px-4 py-2 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] space-y-2 text-xs">
           <div className="grid grid-cols-2 gap-3 font-mono">
-            <div className="px-2.5 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] truncate">
-              <span className="text-blue-500 mr-1.5">{t('syncLeftTag')}</span>
+            <div className="px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] truncate">
+              <span className="text-[var(--text-muted)] mr-1.5">{t('syncLeftTag')}</span>
               {leftTab.endpointId === 'local' ? t('localTabTitle') : leftTab.title}:{leftTab.path}
             </div>
-            <div className="px-2.5 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] truncate">
-              <span className="text-emerald-500 mr-1.5">{t('syncRightTag')}</span>
+            <div className="px-2.5 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] truncate">
+              <span className="text-[var(--text-muted)] mr-1.5">{t('syncRightTag')}</span>
               {rightTab.endpointId === 'local' ? t('localTabTitle') : rightTab.title}:{rightTab.path}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
               <button
                 onClick={() => chooseDirection('left_to_right')}
                 disabled={running}
-                className={`px-2.5 py-1 rounded border flex items-center gap-1 ${
+                className={`px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${
                   direction === 'left_to_right'
-                    ? 'bg-blue-500/20 border-blue-500 text-blue-600 dark:text-blue-200 font-medium'
-                    : 'bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-muted)]'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -191,10 +191,10 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
               <button
                 onClick={() => chooseDirection('right_to_left')}
                 disabled={running}
-                className={`px-2.5 py-1 rounded border flex items-center gap-1 ${
+                className={`px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${
                   direction === 'right_to_left'
-                    ? 'bg-purple-500/20 border-purple-500 text-purple-600 dark:text-purple-200 font-medium'
-                    : 'bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-muted)]'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -203,10 +203,10 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
               <button
                 onClick={() => chooseDirection('bidirectional')}
                 disabled={running}
-                className={`px-2.5 py-1 rounded border flex items-center gap-1 ${
+                className={`px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${
                   direction === 'bidirectional'
-                    ? 'bg-emerald-500/20 border-emerald-500 text-emerald-600 dark:text-emerald-200 font-medium'
-                    : 'bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-muted)]'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -304,7 +304,10 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
                       {item.isDir && !item.typeConflict ? `${item.relPath}/` : item.relPath}
                     </td>
                     <td className="py-1.5 px-2">
-                      <span className={`px-1.5 py-0.5 text-[10px] rounded border ${m.cls}`}>{t(m.key)}</span>
+                      <span className="px-1.5 py-0.5 text-[10px] rounded border bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+                        {m.dot && <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: m.dot }} />}
+                        {t(m.key)}
+                      </span>
                     </td>
                     <td className="py-1.5 px-2 text-right font-mono text-[11px] text-[var(--text-muted)]">
                       {item.leftPath ? (
@@ -368,7 +371,7 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
             <button
               disabled={loading || running || planned.length === 0}
               onClick={handleExecute}
-              className="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 flex items-center gap-1.5"
+              className="px-4 py-1.5 rounded-md bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)] text-white font-medium disabled:opacity-40 flex items-center gap-1.5"
             >
               <Play className="w-3.5 h-3.5" />
               {running ? t('syncEnqueuing') : t('syncExecute', { count: planned.length })}

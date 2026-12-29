@@ -185,6 +185,7 @@ SkeletonRows.displayName = 'SkeletonRows';
 const FileRow: React.FC<{
   entry: Entry;
   index: number;
+  paneActive: boolean;
   isSelected: boolean;
   selectionMode: boolean;
   isDropTarget: boolean;
@@ -195,14 +196,18 @@ const FileRow: React.FC<{
   rowHeight: number;
   rowHandlers: RowHandlers;
 }> = React.memo(
-  ({ entry, index, isSelected, selectionMode, isDropTarget, showSize, showPerms, showMtime, fontSize, rowHeight, rowHandlers }) => {
+  ({ entry, index, paneActive, isSelected, selectionMode, isDropTarget, showSize, showPerms, showMtime, fontSize, rowHeight, rowHandlers }) => {
     const metaFontSize = Math.max(10, fontSize - 1);
     const iconCls = fontSize >= 15 ? 'w-4 h-4 shrink-0' : 'w-3.5 h-3.5 shrink-0';
     return (
       <tr
         style={{
           height: `${rowHeight}px`,
-          backgroundColor: isSelected ? 'var(--bg-selected)' : undefined,
+          backgroundColor: isSelected
+            ? paneActive
+              ? 'var(--bg-selected)'
+              : 'var(--bg-selected-inactive)'
+            : undefined,
         }}
         draggable
         onDragStart={(e) => rowHandlers.onDragStart(e, entry)}
@@ -215,13 +220,13 @@ const FileRow: React.FC<{
         onContextMenu={(e) => rowHandlers.onContextMenu(e, entry, index)}
         className={`cursor-default ${
           isDropTarget
-            ? 'ring-1 ring-inset ring-blue-500 bg-blue-500/20'
+            ? 'ring-1 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]'
             : isSelected
               ? 'text-[var(--text-primary)]'
               : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
         }`}
       >
-        <td className="py-0.5 pl-2.5 pr-2 max-w-0">
+        <td className="py-0.5 pl-3 pr-2 max-w-0">
           <div className="flex items-center gap-2 min-w-0">
             {selectionMode && (
               <input
@@ -232,16 +237,16 @@ const FileRow: React.FC<{
                 onDoubleClick={(e) => e.stopPropagation()}
                 onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onChange={() => rowHandlers.onCheck(entry, index)}
-                className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-blue-600"
+                className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent-solid)]"
               />
             )}
             <FileIcon entry={entry} className={iconCls} />
-            <span className="truncate font-mono" style={{ fontSize: `${fontSize}px` }}>
+            <span className="truncate font-sans font-[450]" style={{ fontSize: `${fontSize}px` }}>
               {entry.name}
             </span>
             {entry.isSymlink && entry.linkTarget && (
               <span
-                className="text-cyan-600 dark:text-cyan-400/80 truncate shrink-0 max-w-[40%]"
+                className="text-[var(--text-muted)] truncate shrink-0 max-w-[40%] font-mono"
                 style={{ fontSize: `${Math.max(10, fontSize - 2)}px` }}
               >
                 → {entry.linkTarget}
@@ -251,15 +256,15 @@ const FileRow: React.FC<{
         </td>
         {showSize && (
           <td
-            className="py-0.5 px-2.5 text-left font-mono text-[var(--text-muted)] whitespace-nowrap overflow-hidden text-ellipsis"
+            className="py-0.5 px-2.5 text-right font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap overflow-hidden text-ellipsis"
             style={{ fontSize: `${metaFontSize}px` }}
           >
-            {entry.isDir ? '<DIR>' : formatBytes(entry.size)}
+            {entry.isDir ? '—' : formatBytes(entry.size)}
           </td>
         )}
         {showPerms && (
           <td
-            className="py-0.5 px-2.5 text-left font-mono text-[var(--text-muted)] whitespace-nowrap overflow-hidden text-ellipsis"
+            className="py-0.5 px-2.5 text-right font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap overflow-hidden text-ellipsis"
             style={{ fontSize: `${metaFontSize}px` }}
           >
             {formatMode(entry.mode, entry.isDir, entry.isSymlink)}
@@ -267,7 +272,7 @@ const FileRow: React.FC<{
         )}
         {showMtime && (
           <td
-            className="py-0.5 px-2.5 text-left font-mono text-[var(--text-muted)] whitespace-nowrap overflow-hidden text-ellipsis"
+            className="py-0.5 px-2.5 text-right font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap overflow-hidden text-ellipsis"
             style={{ fontSize: `${metaFontSize}px` }}
           >
             {formatTime(entry.modTimeUnix)}
@@ -679,10 +684,16 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
         }
       }}
       onDrop={(e) => handleDropIntoDir(e, tab.path)}
-      className="relative flex flex-col h-full min-w-0 bg-[var(--bg-canvas)] border rounded-[4px] overflow-hidden transition-colors"
-      style={{ borderColor: active ? 'var(--accent-border)' : 'var(--border-subtle)' }}
+      className="relative flex flex-col h-full min-w-0 bg-[var(--bg-canvas)] overflow-hidden"
     >
-      {/* Multi-Tab Bar (supports drag-to-reorder within a pane and cross-pane tab transfer) */}
+      {/* Subtle 2px top focus bar (no 4-sided glow box) */}
+      <div
+        aria-hidden="true"
+        className="h-[2px] w-full shrink-0 transition-colors"
+        style={{ backgroundColor: active ? 'var(--accent)' : 'transparent', opacity: active ? 0.85 : 0 }}
+      />
+
+      {/* Multi-Tab Bar (Libadwaita flat pill tabs) */}
       <div
         onDragOver={(e) => {
           if (!isTabDragEvent(e)) return;
@@ -709,8 +720,8 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
             handlers.onMoveTab(payload.fromSide, payload.tabId, side, targetIdx);
           }
         }}
-        className={`h-8 flex items-end gap-1 px-1.5 border-b border-[var(--border-subtle)] overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:h-1 shrink-0 select-none transition-colors ${
-          tabDropIndex !== null ? 'bg-blue-500/10' : 'bg-[var(--bg-surface)]'
+        className={`h-9 flex items-center gap-1 px-2 border-b border-[var(--border-subtle)] overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:h-1 shrink-0 select-none transition-colors ${
+          tabDropIndex !== null ? 'bg-[var(--accent-soft)]' : 'bg-[var(--bg-surface)]'
         }`}
       >
         <FlipGroup flipKeys={tabs.map((x) => x.id)}>
@@ -761,22 +772,25 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                     handlers.onMoveTab(payload.fromSide, payload.tabId, side, targetIdx);
                   }
                 }}
-                className={`relative group flex items-center gap-1.5 px-2.5 h-7 text-xs leading-none rounded-t-md cursor-pointer border-t border-x max-w-[180px] shrink-0 transition-colors ${
+                className={`relative group flex items-center gap-1.5 px-2.5 h-6 text-xs leading-none rounded-md cursor-pointer max-w-[180px] shrink-0 transition-colors ${
                   isCur
-                    ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-strong)] font-medium'
-                    : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium'
+                    : 'bg-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 } ${isDragging ? 'opacity-45' : ''}`}
               >
                 {showLeftMarker && (
-                  <span className="pointer-events-none absolute -left-[3px] top-1 bottom-1 w-0.5 rounded-full bg-blue-500" />
+                  <span className="pointer-events-none absolute -left-[3px] top-1 bottom-1 w-0.5 rounded-full bg-[var(--accent)]" />
                 )}
                 {showRightMarker && (
-                  <span className="pointer-events-none absolute -right-[3px] top-1 bottom-1 w-0.5 rounded-full bg-blue-500" />
+                  <span className="pointer-events-none absolute -right-[3px] top-1 bottom-1 w-0.5 rounded-full bg-[var(--accent)]" />
                 )}
                 {remote ? (
-                  <Server className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: item.error ? 'var(--status-danger)' : 'var(--status-ok)' }}
+                  />
                 ) : (
-                  <HardDrive className="w-3.5 h-3.5 text-blue-500 dark:text-blue-400 shrink-0" />
+                  <HardDrive className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                 )}
                 <span className="truncate">{remote ? item.title : t('localTabTitle')}</span>
                 {tabs.length > 1 && (
@@ -787,7 +801,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                       ev.stopPropagation();
                       handlers.onCloseTab(item.id);
                     }}
-                    className="opacity-50 group-hover:opacity-100 hover:text-rose-500 ml-0.5 rounded p-0.5"
+                    className="opacity-45 group-hover:opacity-100 hover:text-[var(--status-danger)] ml-0.5 rounded p-0.5"
                     title={t('closeTabTip')}
                   >
                     <X className="w-3 h-3" />
@@ -798,39 +812,32 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           })}
         </FlipGroup>
 
-        <div className="h-7 flex items-center gap-0.5 ml-0.5 shrink-0">
+        <div className="h-6 flex items-center gap-0.5 ml-0.5 shrink-0">
           <button
             onClick={handlers.onNewLocalTab}
-            className="h-6 w-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            className="h-6 w-6 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
             title={t('newLocalTabTip')}
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={handlers.onOpenConnectMenu}
-            className="h-6 px-2 rounded text-xs leading-none font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 transition-colors flex items-center gap-1.5"
+            className="h-6 px-2 rounded-md text-xs leading-none font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-1.5"
             title={t('connectSiteTip')}
           >
-            <Server className="w-3.5 h-3.5 shrink-0" />
+            <Server className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
             <span>{t('connectBtn')}</span>
           </button>
         </div>
       </div>
 
       {/* Navigation, Click-to-Edit Smart Breadcrumb Path Bar & Compact Controls */}
-      <div className="h-9 flex items-center gap-1 px-2 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] shrink-0">
-        <span
-          className={`w-2 h-2 rounded-full shrink-0 mr-0.5 ${
-            isRemote ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.55)]' : 'bg-blue-500'
-          }`}
-          title={isRemote ? tab.endpointId : t('localTabTitle')}
-        />
-
+      <div className="h-9 flex items-center gap-1.5 px-2 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] shrink-0">
         <div className="flex items-center shrink-0">
           <button
             disabled={!canBack}
             onClick={() => handlers.onHistoryBack(tab.id)}
-            className="h-7 w-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 transition-colors"
+            className="h-6 w-6 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 transition-colors"
             title={t('backTip')}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -838,14 +845,14 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           <button
             disabled={!canForward}
             onClick={() => handlers.onHistoryForward(tab.id)}
-            className="h-7 w-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 transition-colors"
+            className="h-6 w-6 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 transition-colors"
             title={t('forwardTip')}
           >
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => handlers.onNavigate(tab.id, parentPath)}
-            className="h-7 w-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+            className="h-6 w-6 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
             title={t('upTip')}
           >
             <ArrowUp className="w-3.5 h-3.5" />
@@ -873,7 +880,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                   setEditingPath(false);
                 }
               }}
-              className="w-full h-7 px-2 text-xs font-mono bg-[var(--bg-input)] border border-blue-500 rounded-md text-[var(--text-primary)] focus:outline-none"
+              className="w-full h-6 px-2.5 text-xs font-mono bg-[var(--bg-input)] border border-[var(--accent)] rounded-md text-[var(--text-primary)] focus:outline-none"
               placeholder="/path/to/dir"
             />
           </form>
@@ -881,7 +888,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           <div
             ref={pathBarRef}
             onClick={enterPathEdit}
-            className="relative flex-1 min-w-0 h-7 flex items-center gap-0.5 px-2 bg-[var(--bg-surface)] hover:border-[var(--border-strong)] border border-[var(--border-subtle)] rounded-md text-xs font-mono cursor-text transition-colors"
+            className="relative flex-1 min-w-0 h-6 flex items-center gap-0.5 px-2 bg-[var(--bg-surface)] border border-transparent hover:border-[var(--border-subtle)] rounded-md text-xs font-mono cursor-text transition-colors"
             title={`${tab.path} — ${t('editPathTip')}`}
           >
             <div className="flex items-center gap-0.5 min-w-0 flex-1 overflow-hidden whitespace-nowrap">
@@ -977,7 +984,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                       className="w-full px-2.5 py-1 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-1.5 truncate"
                       title={bc.fullPath}
                     >
-                      <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                      <Folder className="w-3.5 h-3.5 text-[var(--icon-folder)] shrink-0" />
                       <span className="truncate">{bc.label}</span>
                     </button>
                   ))}
@@ -995,7 +1002,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
             value={tab.filter}
             onChange={(e) => handlers.onFilterChange(tab.id, e.target.value)}
             placeholder={t('filterPlaceholder')}
-            className="w-full h-7 pl-6 pr-5 text-xs bg-[var(--bg-input)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-blue-500 rounded-md text-[var(--text-primary)] focus:outline-none transition-colors"
+            className="w-full h-6 pl-6 pr-5 text-xs bg-[var(--bg-surface)] border border-transparent hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-input)] rounded-md text-[var(--text-primary)] focus:outline-none transition-colors"
           />
           {tab.filter && (
             <button
@@ -1015,22 +1022,22 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
             aria-pressed={selectionMode}
             title={t('multiSelect')}
             onClick={() => setSelectionMode((value) => !value)}
-            className={`h-7 flex items-center gap-1 rounded-md px-1.5 text-[11px] hover:bg-[var(--bg-hover)] ${selectionMode ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400' : 'text-[var(--text-muted)]'}`}
+            className={`h-6 flex items-center gap-1 rounded-md px-1.5 text-[11px] hover:bg-[var(--bg-hover)] ${selectionMode ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]' : 'text-[var(--text-muted)]'}`}
           >
             <ListChecks className="h-3.5 w-3.5" />
             {t('multiSelect')}
           </button>
           <button
             onClick={() => handlers.onRefresh(tab.id)}
-            className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+            className="h-6 w-6 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
             title={t('refreshTip')}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${tab.loading ? 'animate-spin text-blue-500' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${tab.loading ? 'animate-spin text-[var(--accent)]' : ''}`} />
           </button>
           <button
             onClick={() => handlers.onToggleHidden(tab.id)}
-            className={`h-7 w-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors ${
-              tab.showHidden ? 'text-blue-500 bg-blue-500/10' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            className={`h-6 w-6 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors ${
+              tab.showHidden ? 'text-[var(--accent-text)] bg-[var(--accent-soft)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
             title={t('toggleHiddenTip')}
           >
@@ -1041,7 +1048,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
 
       {/* Error Banner */}
       {tab.error && (
-        <div className="px-3 py-1.5 text-xs bg-rose-500/15 text-rose-600 dark:text-rose-300 border-b border-rose-500/30 shrink-0 flex items-center justify-between gap-2">
+        <div className="px-3 py-1.5 text-xs bg-[var(--bg-surface)] text-[var(--status-danger)] border-b border-[var(--border-subtle)] shrink-0 flex items-center justify-between gap-2">
           <span className="truncate min-w-0" title={tab.error}>
             {tab.error}
           </span>
@@ -1050,7 +1057,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
               type="button"
               disabled={tab.loading}
               onClick={() => handlers.onReconnectTab(tab)}
-              className="h-6 px-2.5 rounded-md border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50 transition-colors"
+              className="h-6 px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:opacity-90 text-[var(--text-primary)] text-[11px] font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50 transition-colors"
             >
               <RefreshCw className={`w-3 h-3 ${tab.loading ? 'animate-spin' : ''}`} />
               <span>{t('reconnectBtn')}</span>
@@ -1090,7 +1097,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 style={{ height: `${headerHeight}px`, fontSize: `${headerFontSize}px` }}
                 className="p-0 font-medium text-left cursor-pointer hover:text-[var(--text-primary)] transition-colors relative"
               >
-                <div className="h-full pl-2.5 pr-2 flex items-center justify-between gap-1">
+                <div className="h-full pl-3 pr-2 flex items-center justify-between gap-1">
                   <span className="flex items-center gap-1 truncate">
                     {selectionMode && (
                       <input
@@ -1107,7 +1114,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                           const paths = e.target.checked ? visibleEntries.map((item) => item.path) : [];
                           handlers.onSelectionChange(tab.id, paths, paths.length > 0 ? 0 : -1);
                         }}
-                        className="mr-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-blue-600"
+                        className="mr-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent-solid)]"
                       />
                     )}
                     <span className="truncate">{t('colName')}</span>
@@ -1156,18 +1163,18 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                       <span
                         className={`w-px h-3.5 rounded-full transition-colors ${
                           isResizing
-                            ? 'bg-blue-500 h-full w-0.5'
-                            : 'bg-[var(--border-strong)]/60 group-hover:bg-blue-500 group-hover:h-full'
+                            ? 'bg-[var(--accent)] h-full w-0.5'
+                            : 'bg-[var(--border-strong)]/60 group-hover:bg-[var(--accent)] group-hover:h-full'
                         }`}
                       />
                     </div>
 
                     <div
-                      className={`h-full flex items-center justify-between gap-1 ${
+                      className={`h-full flex items-center justify-end gap-1 ${
                         isLastCol ? 'pl-2.5 pr-1.5' : 'px-2.5'
                       }`}
                     >
-                      <span className="flex items-center gap-1 truncate">
+                      <span className="flex items-center justify-end gap-1 truncate">
                         <span className="truncate">{meta.label}</span>
                         {meta.sortKey && renderSortIcon(meta.sortKey)}
                       </span>
@@ -1203,13 +1210,13 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 onDrop={(e) => handleDropIntoDir(e, parentPath)}
                 className={`cursor-pointer ${
                   dropRowPath === parentPath
-                    ? 'bg-blue-500/20 ring-1 ring-inset ring-blue-500'
+                    ? 'bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent)]'
                     : 'hover:bg-[var(--bg-hover)] text-[var(--text-muted)]'
                 }`}
               >
-                <td className="py-0.5 pl-2.5 pr-2" colSpan={colCount}>
+                <td className="py-0.5 pl-3 pr-2" colSpan={colCount}>
                   <div className="flex items-center gap-2 font-mono" style={{ fontSize: `${fontSize}px` }}>
-                    <CornerLeftUp className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <CornerLeftUp className="w-3.5 h-3.5 text-[var(--icon-folder)] shrink-0" />
                     <span className="font-semibold">..</span>
                     <span className="font-sans opacity-70" style={{ fontSize: `${Math.max(10, fontSize - 1)}px` }}>
                       {t('parentDirLabel')}
@@ -1230,6 +1237,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 key={entry.path}
                 entry={entry}
                 index={startIdx + localIdx}
+                paneActive={active}
                 isSelected={selectedSet.has(entry.path)}
                 selectionMode={selectionMode}
                 isDropTarget={entry.isDir && dropRowPath === entry.path}
@@ -1280,12 +1288,12 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {tab.filter && (
             <button
               type="button"
               onClick={() => handlers.onFilterChange(tab.id, '')}
-              className="px-1.5 py-px rounded bg-blue-500/15 text-blue-600 dark:text-blue-300 hover:bg-blue-500/25 flex items-center gap-1 text-[10px]"
+              className="px-1.5 py-px rounded bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-85 flex items-center gap-1 text-[10px]"
               title={t('clearFilterTip')}
             >
               <span className="max-w-[90px] truncate">{tab.filter}</span>
@@ -1295,23 +1303,29 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           {tab.showHidden && (
             <span className="text-[10px] opacity-80 whitespace-nowrap">{t('showingHiddenTag')}</span>
           )}
+          <span className="text-[10px] font-mono text-[var(--text-muted)] opacity-80 whitespace-nowrap">
+            {isRemote ? 'SFTP' : t('localTabTitle')}
+          </span>
         </div>
       </div>
 
       {/* Drop Target Overlay with Live Predicted Route */}
       {dragOver && !dropRowPath && (
-        <div className="absolute inset-0 bg-blue-500/10 border-2 border-dashed border-blue-500 flex items-center justify-center pointer-events-none z-20">
-          <div className="px-4 py-3 rounded-lg bg-[var(--bg-surface)]/95 border border-blue-500/60 text-xs text-[var(--text-primary)] shadow-xl max-w-md text-center space-y-1.5">
+        <div className="absolute inset-0 bg-[var(--accent-soft)] border-2 border-dashed border-[var(--accent)] flex items-center justify-center pointer-events-none z-20">
+          <div className="px-4 py-3 rounded-lg bg-[var(--bg-popover)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] shadow-xl max-w-md text-center space-y-1.5">
             <div className="text-sm font-semibold">
               {t('dropTitleCopy')} {t('dropInto')}{' '}
-              <span className="font-mono text-blue-600 dark:text-blue-300">
+              <span className="font-mono text-[var(--accent-text)]">
                 {isRemote ? tab.title : t('localTabTitle')}:{tab.path}
               </span>
             </div>
             {predictedBadge && (
               <div className="flex items-center justify-center gap-1.5">
                 <span className="text-[var(--text-muted)]">{t('predictedRoute')}:</span>
-                <span className={`px-1.5 py-0.5 text-[11px] rounded border ${predictedBadge.className}`}>
+                <span className={`px-1.5 py-0.5 text-[11px] rounded border inline-flex items-center gap-1.5 ${predictedBadge.className}`}>
+                  {predictedBadge.dotColor && (
+                    <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: predictedBadge.dotColor }} />
+                  )}
                   {t(predictedBadge.key)}
                 </span>
               </div>
@@ -1327,7 +1341,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
           <div
             style={{ left: colMenu.x, top: colMenu.y }}
             onClick={(e) => e.stopPropagation()}
-            className="fixed z-50 w-48 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
+            className="fixed z-50 w-48 py-1 rounded-lg bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
           >
             <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               {t('columnsMenuTitle')}
@@ -1346,7 +1360,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                   className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center justify-between"
                 >
                   <span>{columnMeta[col].label}</span>
-                  {checked && <Check className="w-3.5 h-3.5 text-blue-500" />}
+                  {checked && <Check className="w-3.5 h-3.5 text-[var(--accent-text)]" />}
                 </button>
               );
             })}
@@ -1378,7 +1392,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
             ref={ctxMenuRef}
             style={{ left: ctxMenu.x, top: ctxMenu.y }}
             onClick={(e) => e.stopPropagation()}
-            className="fixed z-50 w-60 max-h-[calc(100vh-16px)] overflow-y-auto py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
+            className="fixed z-50 w-60 max-h-[calc(100vh-16px)] overflow-y-auto p-1 rounded-lg bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]"
           >
             {ctxMenu.entry?.isDir && (
               <button
@@ -1386,9 +1400,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                   handlers.onNavigate(tab.id, ctxMenu.entry!.path);
                   setCtxMenu(null);
                 }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
               >
-                <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <Folder className="w-3.5 h-3.5 text-[var(--icon-folder)] shrink-0" />
                 <span>{t('ctxOpen')}</span>
               </button>
             )}
@@ -1400,9 +1414,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                   handlers.onCopyEntries(tab, selectedEntries);
                   setCtxMenu(null);
                 }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
               >
-                <Copy className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <Copy className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                 <span>{t('ctxCopyEntries')}</span>
                 <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+C</span>
               </button>
@@ -1414,9 +1428,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 handlers.onPasteEntries(tab, ctxMenu.entry?.isDir ? ctxMenu.entry.path : tab.path);
                 setCtxMenu(null);
               }}
-              className="w-full px-3 py-1.5 text-left enabled:hover:bg-[var(--bg-hover)] disabled:opacity-40 flex items-center gap-2"
+              className="w-full px-2.5 py-1.5 rounded-md text-left enabled:hover:bg-[var(--bg-hover)] disabled:opacity-40 flex items-center gap-2"
             >
-              <ClipboardPaste className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <ClipboardPaste className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
               <span>{t(ctxMenu.entry?.isDir ? 'ctxPasteIntoFolder' : 'ctxPasteEntries')}</span>
               {!ctxMenu.entry?.isDir && <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">Ctrl+V</span>}
             </button>
@@ -1428,9 +1442,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                     handlers.onTransferToOpposite(tab, selectedEntries, 'copy');
                     setCtxMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                 >
-                  <ArrowRightLeft className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <ArrowRightLeft className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <span>{t('ctxCopyToOther')}</span>
                   <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F5</span>
                 </button>
@@ -1440,9 +1454,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                       handlers.onDownloadSnapshot(tab, selectedEntries);
                       setCtxMenu(null);
                     }}
-                    className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                    className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                   >
-                    <Download className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    <Download className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                     <span>{t('ctxDownloadSnapshot')}</span>
                   </button>
                 )}
@@ -1451,9 +1465,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                     handlers.onTransferToOpposite(tab, selectedEntries, 'move');
                     setCtxMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                 >
-                  <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <ArrowRightLeft className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <span>{t('ctxMoveToOther')}</span>
                   <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F6</span>
                 </button>
@@ -1467,9 +1481,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                     handlers.onLiveView(tab, ctxMenu.entry!);
                     setCtxMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                 >
-                  <Eye className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <Eye className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <span>{t('ctxLiveView')}</span>
                 </button>
                 <button
@@ -1477,9 +1491,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                     handlers.onEditFile(tab, ctxMenu.entry!);
                     setCtxMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                 >
-                  <FileCode2 className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+                  <FileCode2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <span>{t('ctxEditLocal')}</span>
                   <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)]">F4</span>
                 </button>
@@ -1488,9 +1502,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                     handlers.onOpenWith(tab, ctxMenu.entry!);
                     setCtxMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                 >
-                  <AppWindow className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <AppWindow className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <span>{t('ctxOpenWith')}</span>
                 </button>
               </>
@@ -1507,9 +1521,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                         handlers.onExtract(tab, archiveTarget, false);
                         setCtxMenu(null);
                       }}
-                      className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                      className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                     >
-                      <PackageOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <PackageOpen className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                       <span>{t('ctxExtractHere')}</span>
                     </button>
                     <button
@@ -1519,9 +1533,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                         setCtxMenu(null);
                       }}
                       title={t('ctxExtractToFolder', { name: parsedArchive.stem })}
-                      className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                      className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                     >
-                      <PackageOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <PackageOpen className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                       <span className="truncate">{t('ctxExtractToFolder', { name: parsedArchive.stem })}</span>
                     </button>
                   </>
@@ -1533,9 +1547,9 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                       handlers.onCompress(tab, compressTargets);
                       setCtxMenu(null);
                     }}
-                    className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                    className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                   >
-                    <Archive className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <Archive className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                     <span>{t('ctxCompress')}</span>
                   </button>
                 )}
@@ -1550,7 +1564,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                     handlers.onCopyPath(ctxMenu.entry!.path);
                     setCtxMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                 >
                   <Copy className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <span>{t('ctxCopyPath')}</span>
@@ -1560,7 +1574,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                     handlers.onRename(tab, ctxMenu.entry!);
                     setCtxMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+                  className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
                 >
                   <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <span>{t('ctxRename')}</span>
@@ -1571,7 +1585,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                     handlers.onRemove(tab, selectedEntries.length > 0 ? selectedEntries : [ctxMenu.entry!]);
                     setCtxMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center gap-2"
+                  className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] text-[var(--status-danger)] flex items-center gap-2"
                 >
                   <Trash2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{t('ctxDelete')}</span>
@@ -1587,7 +1601,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 handlers.onCreateFile(tab);
                 setCtxMenu(null);
               }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
             >
               <FilePlus className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
               <span>{t('ctxNewFile')}</span>
@@ -1597,7 +1611,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 handlers.onMkdir(tab);
                 setCtxMenu(null);
               }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
             >
               <FolderPlus className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
               <span>{t('ctxNewFolder')}</span>
@@ -1613,7 +1627,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 );
                 setCtxMenu(null);
               }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
             >
               <span className="w-3.5 text-center font-mono text-[10px] text-[var(--text-muted)] shrink-0">A</span>
               <span>{t('ctxSelectAll')}</span>
@@ -1624,7 +1638,7 @@ const FilePaneInner: React.FC<FilePaneProps> = ({
                 handlers.onRefresh(tab.id);
                 setCtxMenu(null);
               }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
+              className="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-[var(--bg-hover)] flex items-center gap-2"
             >
               <RefreshCw className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
               <span>{t('ctxRefresh')}</span>

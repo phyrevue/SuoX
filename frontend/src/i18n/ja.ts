@@ -362,4 +362,13 @@ export const ja: Record<I18nKey, string> = {
   toastExtracting: '{name} を展開中...',
   toastExtracted: '{name} を展開しました',
   toastExtractFailed: '展開に失敗しました: {err}',
+
+  // Quick sites sidebar
+  sidebarToggleTip: 'サイトサイドバーを切り替え',
+  sidebarConnected: '接続済み',
+  sidebarSites: 'サイト',
+  sidebarLocalBookmarks: 'ローカルブックマーク',
+  sidebarAddBookmark: '現在のローカルフォルダをブックマーク',
+  sidebarRemoveBookmark: 'ブックマークを削除',
+  sidebarNoSites: '保存されたサイトはありません',
 };

@@ -32,7 +32,7 @@ func main() {
 		MinHeight:        windowMinHeight,
 		MaxWidth:         defaultWindowMaxWidth,
 		MaxHeight:        defaultWindowMaxHeight,
-		BackgroundColour: &options.RGBA{R: 13, G: 17, B: 23, A: 1},
+		BackgroundColour: &options.RGBA{R: 29, G: 29, B: 28, A: 1},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},

@@ -362,4 +362,13 @@ export const ko: Record<I18nKey, string> = {
   toastExtracting: '{name} 압축 푸는 중...',
   toastExtracted: '{name} 압축 풀기 완료',
   toastExtractFailed: '압축 풀기 실패: {err}',
+
+  // Quick sites sidebar
+  sidebarToggleTip: '사이트 사이드바 전환',
+  sidebarConnected: '연결됨',
+  sidebarSites: '사이트',
+  sidebarLocalBookmarks: '로컬 북마크',
+  sidebarAddBookmark: '현재 로컬 폴더 북마크',
+  sidebarRemoveBookmark: '북마크 제거',
+  sidebarNoSites: '저장된 사이트가 없습니다',
 };

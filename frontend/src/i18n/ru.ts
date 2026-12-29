@@ -362,4 +362,13 @@ export const ru: Record<I18nKey, string> = {
   toastExtracting: 'Распаковка {name}...',
   toastExtracted: 'Архив {name} распакован',
   toastExtractFailed: 'Ошибка распаковки: {err}',
+
+  // Quick sites sidebar
+  sidebarToggleTip: 'Показать или скрыть панель сайтов',
+  sidebarConnected: 'Подключённые',
+  sidebarSites: 'Сайты',
+  sidebarLocalBookmarks: 'Локальные закладки',
+  sidebarAddBookmark: 'Добавить текущую локальную папку в закладки',
+  sidebarRemoveBookmark: 'Удалить закладку',
+  sidebarNoSites: 'Сохранённых сайтов пока нет',
 };

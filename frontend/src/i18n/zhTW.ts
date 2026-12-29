@@ -362,4 +362,13 @@ export const zhTW: Record<I18nKey, string> = {
   toastExtracting: '正在解壓縮 {name}...',
   toastExtracted: '已解壓縮 {name}',
   toastExtractFailed: '解壓縮失敗: {err}',
+
+  // Quick sites sidebar
+  sidebarToggleTip: '展開或收合快速站點欄',
+  sidebarConnected: '已連線',
+  sidebarSites: '站點',
+  sidebarLocalBookmarks: '本機書籤',
+  sidebarAddBookmark: '收藏目前本機目錄',
+  sidebarRemoveBookmark: '移除書籤',
+  sidebarNoSites: '尚無儲存的站點',
 };

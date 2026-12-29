@@ -143,9 +143,7 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
         {/* Modal Header */}
         <div className="h-12 px-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0 select-none">
           <div className="flex items-center gap-2 text-sm font-semibold leading-none">
-            <span className="w-6 h-6 rounded-md bg-emerald-500/15 text-emerald-500 inline-flex items-center justify-center shrink-0">
-              <Server className="w-3.5 h-3.5" />
-            </span>
+            <Server className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
             <span>{t('smTitle')}</span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -175,7 +173,7 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
               <button
                 type="button"
                 onClick={() => selectSite(emptySite())}
-                className="w-full h-8 text-xs font-medium leading-none rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors inline-flex items-center justify-center gap-1.5 shadow-xs"
+                className="w-full h-8 text-xs font-medium leading-none rounded-md bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)] text-white transition-colors inline-flex items-center justify-center gap-1.5"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('smNewSite')}</span>
@@ -192,16 +190,15 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                     style={{ backgroundColor: isSelected ? 'var(--bg-selected)' : undefined }}
                     className={`group relative px-2.5 py-2 rounded-md cursor-pointer flex items-center justify-between gap-2 transition-colors border ${
                       isSelected
-                        ? 'border-blue-500/40'
+                        ? 'border-[var(--accent-border)]'
                         : 'border-transparent hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isSelected ? 'bg-blue-500' : 'bg-emerald-500/70'
-                          }`}
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: isSelected ? 'var(--accent)' : 'var(--text-muted)' }}
                         />
                         <span className="text-xs font-medium truncate text-[var(--text-primary)]">{s.name}</span>
                         {s.groupName && (
@@ -222,7 +219,7 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                         onConnectSite(s);
                         onClose();
                       }}
-                      className="h-6 px-2 text-[11px] leading-none font-medium rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25 transition-colors inline-flex items-center justify-center shrink-0"
+                      className="h-6 px-2 text-[11px] leading-none font-medium rounded-md bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-90 border border-[var(--border-subtle)] transition-colors inline-flex items-center justify-center shrink-0"
                     >
                       {t('smConnect')}
                     </button>
@@ -362,19 +359,19 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
               )}
 
               {/* Security & Transfer Policies */}
-              <div className="p-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-medium leading-none text-[var(--text-primary)] pb-1 border-b border-[var(--border-subtle)]">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <div className="inset-group bg-[var(--bg-canvas)]">
+                <div className="px-3.5 py-2.5 flex items-center gap-1.5 text-xs font-medium leading-none text-[var(--text-primary)]">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                   <span>{t('smSecurityTitle')}</span>
                 </div>
 
-                <label className="flex items-start gap-2.5 p-1.5 -mx-1.5 rounded-md hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer">
+                <label className="flex items-start gap-2.5 px-3.5 py-2.5 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer">
                   <span className="h-4 flex items-center shrink-0">
                     <input
                       type="checkbox"
                       checked={editing.allowS2SEphemeralKey}
                       onChange={(e) => setEditing({ ...editing, allowS2SEphemeralKey: e.target.checked })}
-                      className="w-3.5 h-3.5 rounded accent-blue-600 cursor-pointer"
+                      className="w-3.5 h-3.5 rounded accent-[var(--accent-solid)] cursor-pointer"
                     />
                   </span>
                   <span className="min-w-0">
@@ -386,7 +383,7 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                 </label>
 
                 {isPasswordPeer && (
-                  <div className="block p-1.5 -mx-1.5 space-y-1">
+                  <div className="block px-3.5 py-2.5 space-y-1.5">
                     <span className="block text-xs leading-4 text-[var(--text-primary)]">{t('smPasswordDirect')}</span>
                     <div className="max-h-32 overflow-y-auto rounded-md border border-[var(--border-strong)] bg-[var(--bg-input)]">
                       {passwordInitiators.length === 0 ? (
@@ -398,7 +395,7 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                         return (
                           <label
                             key={site.id}
-                            className="flex items-start gap-2 px-2.5 py-1.5 cursor-pointer hover:bg-[var(--bg-hover)]/60"
+                            className="flex items-start gap-2 px-2.5 py-1.5 cursor-pointer hover:bg-[var(--bg-hover)]"
                           >
                             <input
                               type="checkbox"
@@ -413,7 +410,7 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                                   s2sPasswordInitiatorIds: next,
                                 });
                               }}
-                              className="mt-0.5 h-3.5 w-3.5 rounded accent-blue-600 cursor-pointer"
+                              className="mt-0.5 h-3.5 w-3.5 rounded accent-[var(--accent-solid)] cursor-pointer"
                             />
                             <span className="min-w-0 text-[11px] leading-4 text-[var(--text-primary)]">
                               {site.name} ({site.username} · {site.host}:{site.port})
@@ -428,13 +425,13 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                   </div>
                 )}
 
-                <label className="flex items-start gap-2.5 p-1.5 -mx-1.5 rounded-md hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer">
+                <label className="flex items-start gap-2.5 px-3.5 py-2.5 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer">
                   <span className="h-4 flex items-center shrink-0">
                     <input
                       type="checkbox"
                       checked={editing.conservativeMove}
                       onChange={(e) => setEditing({ ...editing, conservativeMove: e.target.checked })}
-                      className="w-3.5 h-3.5 rounded accent-blue-600 cursor-pointer"
+                      className="w-3.5 h-3.5 rounded accent-[var(--accent-solid)] cursor-pointer"
                     />
                   </span>
                   <span className="min-w-0">
@@ -445,13 +442,13 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                   </span>
                 </label>
 
-                <label className="flex items-start gap-2.5 p-1.5 -mx-1.5 rounded-md hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer">
+                <label className="flex items-start gap-2.5 px-3.5 py-2.5 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer">
                   <span className="h-4 flex items-center shrink-0">
                     <input
                       type="checkbox"
                       checked={editing.sftpCopyFullHash}
                       onChange={(e) => setEditing({ ...editing, sftpCopyFullHash: e.target.checked })}
-                      className="w-3.5 h-3.5 rounded accent-blue-600 cursor-pointer"
+                      className="w-3.5 h-3.5 rounded accent-[var(--accent-solid)] cursor-pointer"
                     />
                   </span>
                   <span className="min-w-0">
@@ -527,16 +524,16 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                       onConnectSite(editing);
                       onClose();
                     }}
-                    className="h-8 px-3.5 text-xs font-medium leading-none rounded-md bg-emerald-600 hover:bg-emerald-500 text-white transition-colors inline-flex items-center gap-1.5"
+                    className="h-8 px-3.5 text-xs font-medium leading-none rounded-md bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-strong)] text-[var(--text-primary)] transition-colors inline-flex items-center gap-1.5"
                   >
-                    <Plug className="w-3.5 h-3.5 shrink-0" />
+                    <Plug className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                     <span>{t('smConnectThis')}</span>
                   </button>
                 )}
                 <button
                   type="submit"
                   disabled={saving}
-                  className="h-8 px-4 text-xs font-medium leading-none rounded-md bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 transition-colors inline-flex items-center gap-1.5"
+                  className="h-8 px-4 text-xs font-medium leading-none rounded-md bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)] text-white disabled:opacity-50 transition-colors inline-flex items-center gap-1.5"
                 >
                   <Save className="w-3.5 h-3.5 shrink-0" />
                   <span>{saving ? t('smSaving') : t('smSaveSite')}</span>

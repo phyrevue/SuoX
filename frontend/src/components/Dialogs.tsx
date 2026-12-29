@@ -11,7 +11,7 @@ import { useModalA11y } from '../utils/useModalA11y';
 import { useI18n } from '../i18n';
 
 const dialogClass =
-  'w-full bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-2xl p-4 space-y-3 text-[var(--text-primary)]';
+  'w-full bg-[var(--bg-popover)] border border-[var(--border-strong)] rounded-xl shadow-2xl p-4 space-y-3 text-[var(--text-primary)]';
 
 export const InputDialog: React.FC<{
   title: string;
@@ -70,20 +70,20 @@ export const InputDialog: React.FC<{
           value={val}
           onChange={(e) => setVal(e.target.value)}
           placeholder={placeholder}
-          className="w-full h-8 px-3 text-xs font-mono rounded bg-[var(--bg-input)] border border-[var(--border-strong)] text-[var(--text-primary)] focus:outline-none focus:border-blue-500"
+          className="w-full h-8 px-3 text-xs font-mono rounded-lg bg-[var(--bg-input)] border border-[var(--border-strong)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
         />
         <div className="flex justify-end gap-2">
           <button
             type="button"
             onClick={onCancel}
-            className="px-3 py-1 text-xs rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:opacity-90"
+            className="px-3 py-1.5 text-xs rounded-md bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             {t('dlgCancel')}
           </button>
           <button
             type="submit"
             disabled={!val.trim()}
-            className="px-4 py-1 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40"
+            className="px-4 py-1.5 text-xs font-medium rounded-md bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)] text-white disabled:opacity-40"
           >
             {t('dlgConfirm')}
           </button>
@@ -194,7 +194,7 @@ export const CompressDialog: React.FC<{
       >
         <div className="flex items-center justify-between text-sm font-semibold">
           <div className="flex items-center gap-2">
-            <Archive className="w-4 h-4 text-amber-500" />
+            <Archive className="w-4 h-4 text-[var(--text-muted)]" />
             <span>{t('dlgCompressTitle')}</span>
           </div>
           <button type="button" onClick={onCancel} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
@@ -228,9 +228,9 @@ export const CompressDialog: React.FC<{
                   key={fmt}
                   type="button"
                   onClick={() => handleSelectFormat(fmt)}
-                  className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors ${
+                  className={`px-2.5 py-1 text-xs font-mono rounded-md border transition-colors ${
                     active
-                      ? 'bg-blue-600 border-blue-600 text-white'
+                      ? 'bg-[var(--accent-solid)] border-transparent text-white'
                       : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]'
                   }`}
                 >
@@ -267,7 +267,7 @@ export const CompressDialog: React.FC<{
           <button
             type="submit"
             disabled={!name.trim()}
-            className="px-4 py-1 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40"
+            className="px-4 py-1.5 text-xs font-medium rounded-md bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)] text-white disabled:opacity-40"
           >
             {t('dlgCompressConfirm')}
           </button>
@@ -394,7 +394,7 @@ export const VaultUnlockModal: React.FC<{
           <button
             type="submit"
             disabled={busy || !pwd}
-            className="px-4 py-1 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+            className="px-4 py-1.5 text-xs font-medium rounded-md bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)] text-white disabled:opacity-50"
           >
             {busy ? t('vaultBusy') : hasVaultFile ? t('vaultBtnUnlock') : t('vaultBtnInit')}
           </button>
@@ -432,10 +432,10 @@ export const CommandPalette: React.FC<{
     >
       <div
         ref={containerRef}
-        className="w-full max-w-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-2xl overflow-hidden text-[var(--text-primary)]"
+        className="w-full max-w-lg bg-[var(--bg-popover)] border border-[var(--border-strong)] rounded-xl shadow-2xl overflow-hidden text-[var(--text-primary)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--border-subtle)]">
+        <div className="flex items-center gap-2 px-3 py-2.5 border-b border-[var(--border-subtle)]">
           <Search className="w-4 h-4 text-[var(--text-muted)]" />
           <input
             autoFocus
@@ -456,7 +456,7 @@ export const CommandPalette: React.FC<{
             }}
             className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left"
           >
-            <HardDrive className="w-4 h-4 text-blue-500" />
+            <HardDrive className="w-4 h-4 text-[var(--text-muted)]" />
             <span>{t('paletteNewLocal')}</span>
           </button>
           <button
@@ -466,7 +466,7 @@ export const CommandPalette: React.FC<{
             }}
             className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[var(--bg-hover)] text-left text-[var(--text-secondary)]"
           >
-            <Server className="w-4 h-4 text-emerald-500" />
+            <Server className="w-4 h-4 text-[var(--text-muted)]" />
             <span>{t('paletteOpenSM')}</span>
           </button>
           {filtered.map((s) => (
@@ -476,10 +476,10 @@ export const CommandPalette: React.FC<{
                 onConnectSite(s);
                 onClose();
               }}
-              className="w-full px-3 py-2 flex items-center justify-between hover:bg-blue-500/15 text-left"
+              className="w-full px-3 py-2 flex items-center justify-between hover:bg-[var(--bg-hover)] text-left"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <Server className="w-4 h-4 text-emerald-500 shrink-0" />
+                <Server className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
                 <span className="font-medium truncate">{s.name}</span>
               </div>
               <span className="font-mono text-[11px] text-[var(--text-muted)]">

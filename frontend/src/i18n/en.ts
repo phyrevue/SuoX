@@ -362,4 +362,13 @@ export const en: Record<I18nKey, string> = {
   toastExtracting: 'Extracting {name}...',
   toastExtracted: 'Extracted {name}',
   toastExtractFailed: 'Extract failed: {err}',
+
+  // Quick sites sidebar
+  sidebarToggleTip: 'Toggle sites sidebar',
+  sidebarConnected: 'Connected',
+  sidebarSites: 'Sites',
+  sidebarLocalBookmarks: 'Local Bookmarks',
+  sidebarAddBookmark: 'Bookmark current local folder',
+  sidebarRemoveBookmark: 'Remove bookmark',
+  sidebarNoSites: 'No saved sites yet',
 };

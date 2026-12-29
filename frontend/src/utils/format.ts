@@ -90,46 +90,47 @@ export function hasFileExtension(name: string): boolean {
   return dot > 0 && dot < trimmed.length - 1;
 }
 
-export function routeBadge(mode: RouteMode): { key: I18nKey; className: string } {
+export function routeBadge(mode: RouteMode): { key: I18nKey; className: string; dotColor?: string } {
+  const base = 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
   switch (mode) {
     case 's2s_push':
-      return { key: 'routeS2SPush', className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40' };
+      return { key: 'routeS2SPush', className: base, dotColor: 'var(--status-ok)' };
     case 's2s_pull':
-      return { key: 'routeS2SPull', className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40' };
+      return { key: 'routeS2SPull', className: base, dotColor: 'var(--status-ok)' };
     case 'same_host':
-      return { key: 'routeSameHost', className: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border-cyan-500/40' };
+      return { key: 'routeSameHost', className: base, dotColor: 'var(--status-info)' };
     case 'same_host_copy':
-      return { key: 'routeSameHostCopy', className: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border-cyan-500/40' };
+      return { key: 'routeSameHostCopy', className: base, dotColor: 'var(--status-info)' };
     case 'relay':
-      return { key: 'routeRelay', className: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40' };
+      return { key: 'routeRelay', className: base, dotColor: 'var(--status-warn)' };
     case 'sftp':
-      return { key: 'routeSFTP', className: 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/40' };
+      return { key: 'routeSFTP', className: base, dotColor: 'var(--accent)' };
     default:
-      return { key: 'routeLocal', className: 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/40' };
+      return { key: 'routeLocal', className: base };
   }
 }
 
 export function stateBadge(state: ItemState): { key: I18nKey; className: string } {
   switch (state) {
     case 'done':
-      return { key: 'stateDone', className: 'text-emerald-600 dark:text-emerald-400' };
+      return { key: 'stateDone', className: 'text-[var(--status-ok)]' };
     case 'transferring':
-      return { key: 'stateTransferring', className: 'text-blue-600 dark:text-blue-400' };
+      return { key: 'stateTransferring', className: 'text-[var(--accent-text)]' };
     case 'verifying':
-      return { key: 'stateVerifying', className: 'text-purple-600 dark:text-purple-400' };
+      return { key: 'stateVerifying', className: 'text-[var(--text-secondary)]' };
     case 'committing':
     case 'target_committed':
     case 'quarantining_source':
     case 'deleting_source':
-      return { key: 'stateCommitting', className: 'text-cyan-600 dark:text-cyan-400' };
+      return { key: 'stateCommitting', className: 'text-[var(--status-info)]' };
     case 'paused':
-      return { key: 'statePaused', className: 'text-amber-600 dark:text-amber-400' };
+      return { key: 'statePaused', className: 'text-[var(--status-warn)]' };
     case 'completed_source_changed':
-      return { key: 'stateSourceChanged', className: 'text-amber-600 dark:text-amber-300' };
+      return { key: 'stateSourceChanged', className: 'text-[var(--status-warn)]' };
     case 'completed_source_retained':
-      return { key: 'stateSourceRetained', className: 'text-amber-600 dark:text-amber-300' };
+      return { key: 'stateSourceRetained', className: 'text-[var(--status-warn)]' };
     case 'failed':
-      return { key: 'stateFailed', className: 'text-rose-600 dark:text-rose-400' };
+      return { key: 'stateFailed', className: 'text-[var(--status-danger)]' };
     case 'canceled':
       return { key: 'stateCanceled', className: 'text-[var(--text-muted)]' };
     default:

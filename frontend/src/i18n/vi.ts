@@ -362,4 +362,13 @@ export const vi: Record<I18nKey, string> = {
   toastExtracting: 'Đang giải nén {name}...',
   toastExtracted: 'Đã giải nén {name}',
   toastExtractFailed: 'Giải nén thất bại: {err}',
+
+  // Quick sites sidebar
+  sidebarToggleTip: 'Ẩn hoặc hiện thanh trang máy chủ',
+  sidebarConnected: 'Đang kết nối',
+  sidebarSites: 'Máy chủ',
+  sidebarLocalBookmarks: 'Dấu trang cục bộ',
+  sidebarAddBookmark: 'Đánh dấu thư mục cục bộ hiện tại',
+  sidebarRemoveBookmark: 'Xóa dấu trang',
+  sidebarNoSites: 'Chưa có máy chủ nào được lưu',
 };

@@ -86,8 +86,13 @@ const TaskRow: React.FC<{
     <div className="px-3 py-1.5 text-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 cursor-pointer" onClick={() => onToggleExpand(task.id)}>
-          <span className={`px-1.5 py-0.5 text-[10px] rounded border shrink-0 ${rb.className}`}>{t(rb.key)}</span>
-          <span className="px-1.5 py-0.5 text-[10px] rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] shrink-0">
+          <span className={`px-1.5 py-0.5 text-[10px] rounded border shrink-0 inline-flex items-center gap-1.5 ${rb.className}`}>
+            {rb.dotColor && (
+              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: rb.dotColor }} />
+            )}
+            {t(rb.key)}
+          </span>
+          <span className="px-1.5 py-0.5 text-[10px] rounded bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0">
             {t(task.snapshotDownload ? 'kindSnapshot' : task.kind === 'move' ? 'kindMove' : 'kindCopy')}
           </span>
           <span
@@ -100,7 +105,7 @@ const TaskRow: React.FC<{
 
         <div className="flex items-center gap-2 shrink-0">
           <span className={`font-medium ${sb.className}`}>{t(sb.key)}</span>
-          <span className="font-mono text-[var(--text-muted)] text-[11px]">
+          <span className="font-mono tabular-nums text-[var(--text-muted)] text-[11px]">
             {formatBytes(task.transferredBytes)} / {formatBytes(task.totalBytes)}
             {bps > 0 && isRunning ? ` · ${formatSpeed(bps)}` : ''}
           </span>
@@ -108,7 +113,7 @@ const TaskRow: React.FC<{
           {isRunning && (
             <button
               onClick={() => actions.onPause(task.id)}
-              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-amber-500"
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               title={t('pauseTip')}
             >
               <Pause className="w-3.5 h-3.5" />
@@ -117,7 +122,7 @@ const TaskRow: React.FC<{
           {canResume && (
             <button
               onClick={() => resumeAsSnapshot ? actions.onDownloadSnapshot(task) : actions.onResume(task.id)}
-              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-emerald-500"
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--status-ok)]"
               title={t(resumeAsSnapshot ? 'resumeAsSnapshotTip' : 'resumeTip')}
             >
               <Play className="w-3.5 h-3.5" />
@@ -126,7 +131,7 @@ const TaskRow: React.FC<{
           {!isTerminal && (
             <button
               onClick={() => actions.onCancel(task.id)}
-              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-rose-500"
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
               title={t('cancelTip')}
             >
               <Square className="w-3 h-3" />
@@ -135,7 +140,7 @@ const TaskRow: React.FC<{
           {isTerminal && (
             <button
               onClick={() => actions.onDelete(task.id)}
-              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-rose-500"
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
               title={t('deleteRecordTip')}
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -145,30 +150,32 @@ const TaskRow: React.FC<{
       </div>
 
       {/* Progress bar */}
-      <div className="mt-1 h-1 w-full bg-[var(--bg-elevated)] rounded overflow-hidden">
+      <div className="mt-1 h-[3px] w-full bg-[var(--bg-elevated)] rounded-full overflow-hidden">
         <div
-          className={`h-full w-full progress-fill ${
-            task.state === 'failed'
-              ? 'bg-rose-500'
-              : task.state === 'done'
-                ? 'bg-emerald-500'
-                : task.state === 'paused'
-                  ? 'bg-amber-500'
-                  : 'bg-blue-500'
-          }`}
-          style={{ transform: `scaleX(${pct / 100})` }}
+          className="h-full w-full progress-fill rounded-full"
+          style={{
+            transform: `scaleX(${pct / 100})`,
+            backgroundColor:
+              task.state === 'failed'
+                ? 'var(--status-danger)'
+                : task.state === 'done'
+                  ? 'var(--status-ok)'
+                  : task.state === 'paused'
+                    ? 'var(--status-warn)'
+                    : 'var(--accent)',
+          }}
         />
       </div>
 
       {task.errorMsg && (
-        <div className="mt-1 flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-300">
+        <div className="mt-1 flex items-center gap-1 text-[11px] text-[var(--status-warn)]">
           <AlertTriangle className="w-3 h-3 shrink-0" />
           <span className="min-w-0 truncate">{task.errorMsg}</span>
           {canDownloadSnapshot && (
             <button
               type="button"
               onClick={() => actions.onDownloadSnapshot(task)}
-              className="ml-1 flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-blue-600 hover:bg-[var(--bg-hover)] dark:text-blue-400"
+              className="ml-1 flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
             >
               <Download className="h-3 w-3" />
               {t('ctxDownloadSnapshot')}
@@ -347,34 +354,28 @@ export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actio
   }, []);
 
   return (
-    <div className="bg-[var(--bg-surface)] shrink-0 select-none">
-      {/* Draggable Vertical Resize Handle */}
+    <div className="relative bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] shrink-0 select-none">
+      {/* Hairline Vertical Resize Hit-Strip */}
       <div
         onMouseDown={handleResizeStart}
         onDoubleClick={handleResetHeight}
         title={t('drawerResizeTip')}
-        className="group relative h-1.5 cursor-row-resize border-t border-[var(--border-subtle)] flex items-center justify-center hover:bg-blue-500/10 transition-colors"
-      >
-        <span
-          className={`h-0.5 rounded-full transition-all ${
-            resizing
-              ? 'w-16 bg-blue-500'
-              : 'w-10 bg-[var(--border-strong)] opacity-60 group-hover:w-14 group-hover:opacity-100 group-hover:bg-blue-500'
-          }`}
-        />
-      </div>
+        className={`absolute -top-[2px] left-0 right-0 h-[5px] cursor-row-resize z-10 transition-colors ${
+          resizing ? 'bg-[var(--accent)]/60' : 'hover:bg-[var(--accent)]/40'
+        }`}
+      />
 
       <div className="h-7 flex items-center justify-between gap-2 px-3 text-xs text-[var(--text-secondary)]">
         <div className="flex items-center gap-3 min-w-0">
           <button onClick={() => setOpen((v) => !v)} className="flex items-center gap-2 hover:text-[var(--text-primary)]">
-            <ListChecks className="w-3.5 h-3.5 text-blue-500" />
+            <ListChecks className="w-3.5 h-3.5 text-[var(--text-muted)]" />
             <span className="font-medium">{t('queueTitle')}</span>
-            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[11px] text-[var(--text-muted)]">
+            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono tabular-nums text-[10px] text-[var(--text-muted)]">
               {t('queueSummary', { active: counts.active, total: tasks.length })}
             </span>
           </button>
 
-          {/* Xftp-style queue filter tabs */}
+          {/* Queue filter tabs */}
           {open && (
             <div className="flex items-center gap-1 text-[11px]">
               {(
@@ -388,10 +389,10 @@ export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actio
                 <button
                   key={key}
                   onClick={() => setActiveTab(key)}
-                  className={`px-2 py-0.5 rounded transition-colors ${
+                  className={`px-2 py-0.5 rounded-md transition-colors ${
                     activeTab === key
-                      ? 'bg-blue-500/20 text-blue-600 dark:text-blue-300 font-medium'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {label} ({count})
@@ -404,23 +405,23 @@ export const TransferDrawer: React.FC<TransferDrawerProps> = React.memo(({ actio
         <div className="flex items-center gap-2 shrink-0">
           {totalSpeed > 0 && (
             <span
-              className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-300 text-[11px] font-mono tabular-nums flex items-center gap-1 shrink-0"
+              className="px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[var(--text-secondary)] text-[11px] font-mono tabular-nums flex items-center gap-1 shrink-0"
               title={t('queueTotalSpeedTip')}
             >
-              <Gauge className="w-3 h-3 shrink-0" />
+              <Gauge className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
               <span>{t('queueTotalSpeed', { speed: formatSpeed(totalSpeed) })}</span>
             </span>
           )}
           {open && counts.finished > 0 && (
             <button
               onClick={actions.onClearFinished}
-              className="px-2 py-0.5 rounded text-[11px] bg-[var(--bg-elevated)] hover:opacity-90 text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1"
+              className="px-2 py-0.5 rounded-md text-[11px] bg-[var(--bg-elevated)] hover:opacity-90 text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1"
             >
               <Eraser className="w-3 h-3" />
               {t('clearFinished')}
             </button>
           )}
-          <button onClick={() => setOpen((v) => !v)} className="p-0.5 hover:text-[var(--text-primary)]">
+          <button onClick={() => setOpen((v) => !v)} className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]">
             {open ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
           </button>
         </div>

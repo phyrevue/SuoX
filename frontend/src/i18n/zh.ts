@@ -371,6 +371,15 @@ export const zh = {
   toastExtracting: '正在解压 {name}...',
   toastExtracted: '已解压 {name}',
   toastExtractFailed: '解压失败: {err}',
+
+  // Quick sites sidebar
+  sidebarToggleTip: '展开或收起快捷站点栏',
+  sidebarConnected: '已连接',
+  sidebarSites: '站点',
+  sidebarLocalBookmarks: '本地书签',
+  sidebarAddBookmark: '收藏当前本地目录',
+  sidebarRemoveBookmark: '移除书签',
+  sidebarNoSites: '暂无保存的站点',
 } as const;
 
 export type I18nKey = keyof typeof zh;

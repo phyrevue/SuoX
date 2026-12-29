@@ -6,6 +6,7 @@ import {
   KeyRound,
   Link,
   Moon,
+  PanelLeft,
   Server,
   Settings,
   Sun,
@@ -46,6 +47,7 @@ import { TooltipLayer } from './components/TooltipLayer';
 import { OpenWithDialog } from './components/OpenWithDialog';
 import { LiveViewModal } from './components/LiveViewModal';
 import { BrandLogo } from './components/BrandLogo';
+import { SitesSidebar } from './components/SitesSidebar';
 import {
   CommandPalette,
   CompressDialog,
@@ -121,6 +123,21 @@ export const App: React.FC = () => {
   });
 
   const [showSiteManager, setShowSiteManager] = useState(false);
+  const [showSitesSidebar, setShowSitesSidebar] = useState(
+    () => getStoredPref('sites-sidebar-open') === '1',
+  );
+  const [localBookmarks, setLocalBookmarks] = useState<string[]>(() => {
+    try {
+      const raw = getStoredPref('local-bookmarks');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.filter((x): x is string => typeof x === 'string' && x.length > 0);
+      }
+    } catch {
+      // Ignore malformed bookmarks.
+    }
+    return [];
+  });
   const [showPalette, setShowPalette] = useState(false);
   const [showSyncDiff, setShowSyncDiff] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -225,6 +242,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     setStoredPref('vim-mode', vimMode ? '1' : '0');
   }, [vimMode]);
+
+  useEffect(() => {
+    setStoredPref('sites-sidebar-open', showSitesSidebar ? '1' : '0');
+  }, [showSitesSidebar]);
+
+  useEffect(() => {
+    try {
+      setStoredPref('local-bookmarks', JSON.stringify(localBookmarks));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }, [localBookmarks]);
 
   useEffect(() => {
     setStoredPref('font-size', String(fontSize));
@@ -1261,7 +1290,8 @@ export const App: React.FC = () => {
     e.preventDefault();
     const startX = e.clientX;
     const startPct = splitPct;
-    const totalW = window.innerWidth;
+    const parent = e.currentTarget.parentElement;
+    const totalW = parent?.clientWidth || window.innerWidth;
     const onMove = (ev: MouseEvent) => {
       const deltaPct = ((ev.clientX - startX) / totalW) * 100;
       setSplitPct(Math.max(25, Math.min(75, startPct + deltaPct)));
@@ -1274,25 +1304,80 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
+  const connectedSiteIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const tab of [...leftTabs, ...rightTabs]) {
+      if (tab.siteId) ids.add(tab.siteId);
+      else if (tab.endpointId.startsWith('sftp:')) ids.add(tab.endpointId.slice(5));
+    }
+    return ids;
+  }, [leftTabs, rightTabs]);
+
+  const activeTabForSidebar = getActiveTab(activeSide);
+  const activeLocalPath =
+    activeTabForSidebar?.endpointId === 'local' ? activeTabForSidebar.path : undefined;
+
+  const handleOpenLocalPath = useCallback(
+    (targetPath: string) => {
+      const cur = getActiveTab(activeSide);
+      if (cur && cur.endpointId === 'local') {
+        void navigateWithSync(activeSide, cur.id, targetPath);
+        return;
+      }
+      const nt = makeLocalTab(targetPath);
+      if (activeSide === 'left') {
+        setLeftTabs((prev) => [...prev, nt]);
+        setLeftActiveId(nt.id);
+      } else {
+        setRightTabs((prev) => [...prev, nt]);
+        setRightActiveId(nt.id);
+      }
+      void loadDirectory(activeSide, nt.id, 'local', targetPath, false);
+    },
+    [activeSide, getActiveTab, loadDirectory, navigateWithSync],
+  );
+
+  const handleAddLocalBookmark = useCallback((path: string) => {
+    setLocalBookmarks((prev) => (prev.includes(path) ? prev : [...prev, path]));
+  }, []);
+
+  const handleRemoveLocalBookmark = useCallback((path: string) => {
+    setLocalBookmarks((prev) => prev.filter((p) => p !== path));
+  }, []);
+
   const isLight = theme === 'light';
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
       {/* Top Toolbar */}
       <header className="h-10 flex items-center justify-between gap-2 px-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] shrink-0 select-none">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <div className="flex items-center gap-1.5 font-semibold text-xs tracking-wide pr-2.5 mr-0.5 border-r border-[var(--border-subtle)] shrink-0">
-            <BrandLogo className="w-5 h-5 shrink-0" />
+        <div className="flex items-center gap-1 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowSitesSidebar((v) => !v)}
+            aria-pressed={showSitesSidebar}
+            className={`h-7 w-7 rounded-md flex items-center justify-center transition-colors shrink-0 ${
+              showSitesSidebar
+                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title={t('sidebarToggleTip')}
+          >
+            <PanelLeft className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="flex items-center gap-1.5 font-semibold text-xs tracking-tight px-2 mr-1 border-r border-[var(--border-subtle)] shrink-0">
+            <BrandLogo className="w-4 h-4 shrink-0" />
             <span>{t('appName')}</span>
           </div>
 
           <button
             onClick={() => setShowSiteManager(true)}
-            className="h-7 px-2.5 text-xs leading-none rounded-md text-[var(--text-primary)] bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-elevated)] transition-colors inline-flex items-center gap-1.5 shrink-0"
+            className="h-7 px-2.5 text-xs leading-none rounded-md text-[var(--text-primary)] bg-[var(--bg-elevated)]/80 hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] transition-colors inline-flex items-center gap-1.5 shrink-0"
           >
-            <Server className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <Server className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
             <span>{t('siteManager')}</span>
-            <span className="h-4 min-w-4 px-1 text-[10px] leading-none font-mono rounded bg-[var(--bg-canvas)] text-[var(--text-muted)] inline-flex items-center justify-center">
+            <span className="h-4 min-w-4 px-1 text-[10px] leading-none font-mono tabular-nums rounded bg-[var(--bg-canvas)] text-[var(--text-muted)] inline-flex items-center justify-center">
               {sites.length}
             </span>
           </button>
@@ -1311,7 +1396,7 @@ export const App: React.FC = () => {
             className="h-7 px-2.5 text-xs leading-none rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors inline-flex items-center gap-1.5 shrink-0"
             title={`${t('dirCompare')} (Ctrl+D)`}
           >
-            <GitCompare className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+            <GitCompare className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
             <span>{t('dirCompare')}</span>
           </button>
 
@@ -1319,7 +1404,7 @@ export const App: React.FC = () => {
             onClick={() => setSyncBrowsing((v) => !v)}
             className={`h-7 px-2.5 text-xs leading-none rounded-md border transition-colors inline-flex items-center gap-1.5 shrink-0 ${
               syncBrowsing
-                ? 'bg-blue-500/15 border-blue-500/60 text-blue-600 dark:text-blue-300 font-medium'
+                ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium'
                 : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
             title={t('syncBrowsingTip')}
@@ -1331,8 +1416,8 @@ export const App: React.FC = () => {
 
         <div className="flex items-center gap-1 text-xs shrink-0">
           {editSessions.length > 0 && (
-            <div className="h-7 flex items-center gap-1 px-2 rounded-md bg-purple-500/15 border border-purple-500/35 text-purple-600 dark:text-purple-200 mr-1">
-              <FileCode2 className="w-3.5 h-3.5" />
+            <div className="h-7 flex items-center gap-1.5 px-2 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] mr-1">
+              <FileCode2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
               <span>
                 {t('watchingEdits')} {editSessions.length}
               </span>
@@ -1343,7 +1428,7 @@ export const App: React.FC = () => {
                   }
                   setEditSessions([]);
                 }}
-                className="hover:text-rose-500 ml-0.5"
+                className="text-[var(--text-muted)] hover:text-[var(--status-danger)] ml-0.5"
                 title={t('stopAllEditsTip')}
               >
                 <X className="w-3 h-3" />
@@ -1354,7 +1439,7 @@ export const App: React.FC = () => {
           {vaultPrompt && (
             <button
               onClick={() => setVaultPrompt({ hasFile: vaultPrompt.hasFile })}
-              className="h-7 px-2 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 transition-colors flex items-center gap-1 mr-1"
+              className="h-7 px-2 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--status-warn)] hover:opacity-90 transition-colors flex items-center gap-1.5 mr-1"
             >
               <KeyRound className="w-3.5 h-3.5" />
               <span>{t('unlockVaultBtn')}</span>
@@ -1363,7 +1448,7 @@ export const App: React.FC = () => {
 
           {vimMode && (
             <span
-              className="h-6 px-1.5 rounded text-[10px] font-mono font-medium bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 flex items-center mr-0.5"
+              className="h-6 px-1.5 rounded text-[10px] font-mono font-medium bg-[var(--bg-elevated)] text-[var(--text-muted)] flex items-center mr-0.5"
               title={t('vimModeTip')}
             >
               VIM
@@ -1375,7 +1460,7 @@ export const App: React.FC = () => {
             className="h-7 w-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
             title={isLight ? t('toggleDarkMode') : t('toggleLightMode')}
           >
-            {isLight ? <Moon className="w-4 h-4 text-indigo-500" /> : <Sun className="w-4 h-4 text-amber-400" />}
+            {isLight ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
           </button>
 
           <button
@@ -1423,49 +1508,66 @@ export const App: React.FC = () => {
         onToggleVimMode={() => setVimMode((v) => !v)}
       />
 
-      {/* Main Dual Pane Workspace */}
-      <main className="flex flex-1 min-h-0 overflow-hidden p-1.5 gap-0">
-        <div style={{ width: `${splitPct}%` }} className="h-full min-w-0">
-          <FilePane
-            side="left"
-            active={activeSide === 'left'}
-            tabs={leftTabs}
-            activeTabId={leftActiveId}
-            clipboardEndpoint={fileClipboard?.endpointId}
-            predictedDropRoute={predictedDrop?.side === 'left' ? predictedDrop.route : null}
-            columnConfig={columnConfig}
-            onChangeColumnConfig={setColumnConfig}
-            fontSize={fontSize}
-            rowHeight={rowHeight}
-            handlers={leftHandlers}
-            focusPathSignal={focusPathSignal}
-            focusFilterSignal={focusFilterSignal}
+      {/* Main Edge-to-Edge Dual Pane Workspace with Optional Collapsible Sites Sidebar */}
+      <main className="flex flex-1 min-h-0 overflow-hidden">
+        {showSitesSidebar && (
+          <SitesSidebar
+            sites={sites}
+            connectedSiteIds={connectedSiteIds}
+            homeDir={homeDir}
+            localBookmarks={localBookmarks}
+            activeLocalPath={activeLocalPath}
+            onConnectSite={(s) => void connectSiteInSide(s, activeSide)}
+            onOpenLocalPath={handleOpenLocalPath}
+            onAddLocalBookmark={handleAddLocalBookmark}
+            onRemoveLocalBookmark={handleRemoveLocalBookmark}
+            onOpenSiteManager={() => setShowSiteManager(true)}
           />
-        </div>
+        )}
 
-        <div
-          onMouseDown={handleDragDivider}
-          className="w-1.5 cursor-col-resize group flex items-center justify-center shrink-0"
-        >
-          <span className="w-px h-8 rounded-full bg-[var(--border-strong)] opacity-40 group-hover:opacity-100 group-hover:bg-blue-500 group-hover:h-16 transition-all" />
-        </div>
+        <div className="flex flex-1 min-w-0 min-h-0 overflow-hidden">
+          <div style={{ width: `${splitPct}%` }} className="h-full min-w-0">
+            <FilePane
+              side="left"
+              active={activeSide === 'left'}
+              tabs={leftTabs}
+              activeTabId={leftActiveId}
+              clipboardEndpoint={fileClipboard?.endpointId}
+              predictedDropRoute={predictedDrop?.side === 'left' ? predictedDrop.route : null}
+              columnConfig={columnConfig}
+              onChangeColumnConfig={setColumnConfig}
+              fontSize={fontSize}
+              rowHeight={rowHeight}
+              handlers={leftHandlers}
+              focusPathSignal={focusPathSignal}
+              focusFilterSignal={focusFilterSignal}
+            />
+          </div>
 
-        <div style={{ width: `${100 - splitPct}%` }} className="h-full min-w-0">
-          <FilePane
-            side="right"
-            active={activeSide === 'right'}
-            tabs={rightTabs}
-            activeTabId={rightActiveId}
-            clipboardEndpoint={fileClipboard?.endpointId}
-            predictedDropRoute={predictedDrop?.side === 'right' ? predictedDrop.route : null}
-            columnConfig={columnConfig}
-            onChangeColumnConfig={setColumnConfig}
-            fontSize={fontSize}
-            rowHeight={rowHeight}
-            handlers={rightHandlers}
-            focusPathSignal={focusPathSignal}
-            focusFilterSignal={focusFilterSignal}
-          />
+          <div
+            onMouseDown={handleDragDivider}
+            className="relative w-px bg-[var(--border-subtle)] cursor-col-resize group shrink-0"
+          >
+            <span className="absolute inset-y-0 -left-[2px] w-[5px] group-hover:bg-[var(--accent)]/40 transition-colors" />
+          </div>
+
+          <div style={{ width: `${100 - splitPct}%` }} className="h-full min-w-0">
+            <FilePane
+              side="right"
+              active={activeSide === 'right'}
+              tabs={rightTabs}
+              activeTabId={rightActiveId}
+              clipboardEndpoint={fileClipboard?.endpointId}
+              predictedDropRoute={predictedDrop?.side === 'right' ? predictedDrop.route : null}
+              columnConfig={columnConfig}
+              onChangeColumnConfig={setColumnConfig}
+              fontSize={fontSize}
+              rowHeight={rowHeight}
+              handlers={rightHandlers}
+              focusPathSignal={focusPathSignal}
+              focusFilterSignal={focusFilterSignal}
+            />
+          </div>
         </div>
       </main>
 
@@ -1478,7 +1580,7 @@ export const App: React.FC = () => {
       {/* Toast Notification */}
       <Presence variant="toast">
         {toast && (
-          <div className="fixed bottom-12 right-4 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-blue-500/50 text-xs shadow-xl z-50">
+          <div className="fixed bottom-12 right-4 px-3 py-1.5 rounded-lg bg-[var(--bg-popover)] border border-[var(--border-strong)] text-xs shadow-xl z-50">
             {toast}
           </div>
         )}

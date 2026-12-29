@@ -57,11 +57,11 @@ export const OpenWithDialog: React.FC<OpenWithDialogProps> = ({
           e.preventDefault();
           submit();
         }}
-        className="w-full max-w-md bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg shadow-2xl p-4 space-y-3 text-[var(--text-primary)]"
+        className="w-full max-w-md bg-[var(--bg-popover)] border border-[var(--border-strong)] rounded-xl shadow-2xl p-4 space-y-3 text-[var(--text-primary)]"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-semibold min-w-0">
-            <AppWindow className="w-4 h-4 text-blue-500 shrink-0" />
+            <AppWindow className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
             <span>{t('dlgOpenWithTitle')}</span>
           </div>
           <button
@@ -102,17 +102,17 @@ export const OpenWithDialog: React.FC<OpenWithDialogProps> = ({
                     onDoubleClick={() => submit(item.command)}
                     className={`w-full px-2 py-1.5 rounded text-xs flex items-center justify-between gap-2 transition-colors ${
                       active
-                        ? 'bg-blue-500/15 text-[var(--text-primary)] font-medium ring-1 ring-inset ring-blue-500/50'
+                        ? 'bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium ring-1 ring-inset ring-[var(--accent)]/50'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     <span className="flex items-center gap-2 min-w-0">
-                      <FileCode2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                      <FileCode2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                       <span className="truncate">{item.name}</span>
                     </span>
                     <span className="flex items-center gap-1.5 shrink-0">
                       <span className="text-[10px] font-mono text-[var(--text-muted)]">{item.command}</span>
-                      {active && <Check className="w-3.5 h-3.5 text-blue-500" />}
+                      {active && <Check className="w-3.5 h-3.5 text-[var(--accent-text)]" />}
                     </span>
                   </button>
                 );
@@ -212,7 +212,7 @@ export const OpenWithDialog: React.FC<OpenWithDialogProps> = ({
           <button
             type="submit"
             disabled={!effectiveCmd}
-            className="px-4 py-1 text-xs rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40"
+            className="px-4 py-1.5 text-xs font-medium rounded-md bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)] text-white disabled:opacity-40"
           >
             {t('dlgOpenWithOpen')}
           </button>

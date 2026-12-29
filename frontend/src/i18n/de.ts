@@ -362,4 +362,13 @@ export const de: Record<I18nKey, string> = {
   toastExtracting: 'Entpacke {name}...',
   toastExtracted: '{name} entpackt',
   toastExtractFailed: 'Entpacken fehlgeschlagen: {err}',
+
+  // Quick sites sidebar
+  sidebarToggleTip: 'Seitenleiste für Server umschalten',
+  sidebarConnected: 'Verbunden',
+  sidebarSites: 'Server',
+  sidebarLocalBookmarks: 'Lokale Lesezeichen',
+  sidebarAddBookmark: 'Aktuellen lokalen Ordner merken',
+  sidebarRemoveBookmark: 'Lesezeichen entfernen',
+  sidebarNoSites: 'Noch keine Server gespeichert',
 };
