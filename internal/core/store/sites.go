@@ -34,6 +34,7 @@ type Site struct {
 	S2SPasswordInitiatorIDs []string `json:"s2sPasswordInitiatorIds,omitempty"`
 	ConservativeMove        bool     `json:"conservativeMove"`
 	SftpCopyFullHash        bool     `json:"sftpCopyFullHash"`
+	AgentOptIn              bool     `json:"agentOptIn"`
 	CreatedAt               int64    `json:"createdAt"`
 	UpdatedAt               int64    `json:"updatedAt"`
 }
@@ -104,7 +105,7 @@ func (d *DB) ListSites() ([]Site, error) {
 		SELECT id, name, group_name, host, port, username, auth_type, key_path,
 		       default_remote_dir, allow_s2s_ephemeral_key, conservative_move,
 		       sftp_copy_full_hash, s2s_password_initiator_id, s2s_password_initiator_ids,
-		       created_at, updated_at
+		       agent_opt_in, created_at, updated_at
 		FROM sites
 		ORDER BY group_name ASC, name ASC`)
 	if err != nil {
@@ -116,13 +117,13 @@ func (d *DB) ListSites() ([]Site, error) {
 	for rows.Next() {
 		var s Site
 		var authType string
-		var allowS2S, consMove, copyFull int
+		var allowS2S, consMove, copyFull, agentOptIn int
 		var initiatorIDsJSON string
 		if err := rows.Scan(
 			&s.ID, &s.Name, &s.GroupName, &s.Host, &s.Port, &s.Username,
 			&authType, &s.KeyPath, &s.DefaultRemoteDir,
 			&allowS2S, &consMove, &copyFull, &s.S2SPasswordInitiatorID, &initiatorIDsJSON,
-			&s.CreatedAt, &s.UpdatedAt,
+			&agentOptIn, &s.CreatedAt, &s.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -130,6 +131,7 @@ func (d *DB) ListSites() ([]Site, error) {
 		s.AllowS2SEphemeralKey = allowS2S != 0
 		s.ConservativeMove = consMove != 0
 		s.SftpCopyFullHash = copyFull != 0
+		s.AgentOptIn = agentOptIn != 0
 		s.S2SPasswordInitiatorIDs = decodePasswordS2SInitiators(initiatorIDsJSON)
 		normalizePasswordS2SInitiators(&s)
 		sites = append(sites, s)
@@ -140,18 +142,18 @@ func (d *DB) ListSites() ([]Site, error) {
 func (d *DB) GetSite(id string) (Site, error) {
 	var s Site
 	var authType string
-	var allowS2S, consMove, copyFull int
+	var allowS2S, consMove, copyFull, agentOptIn int
 	var initiatorIDsJSON string
 	err := d.sql.QueryRow(`
 		SELECT id, name, group_name, host, port, username, auth_type, key_path,
 		       default_remote_dir, allow_s2s_ephemeral_key, conservative_move,
 		       sftp_copy_full_hash, s2s_password_initiator_id, s2s_password_initiator_ids,
-		       created_at, updated_at
+		       agent_opt_in, created_at, updated_at
 		FROM sites WHERE id = ?`, id).Scan(
 		&s.ID, &s.Name, &s.GroupName, &s.Host, &s.Port, &s.Username,
 		&authType, &s.KeyPath, &s.DefaultRemoteDir,
 		&allowS2S, &consMove, &copyFull, &s.S2SPasswordInitiatorID, &initiatorIDsJSON,
-		&s.CreatedAt, &s.UpdatedAt,
+		&agentOptIn, &s.CreatedAt, &s.UpdatedAt,
 	)
 	if err != nil {
 		return Site{}, err
@@ -160,6 +162,7 @@ func (d *DB) GetSite(id string) (Site, error) {
 	s.AllowS2SEphemeralKey = allowS2S != 0
 	s.ConservativeMove = consMove != 0
 	s.SftpCopyFullHash = copyFull != 0
+	s.AgentOptIn = agentOptIn != 0
 	s.S2SPasswordInitiatorIDs = decodePasswordS2SInitiators(initiatorIDsJSON)
 	normalizePasswordS2SInitiators(&s)
 	return s, nil
@@ -253,8 +256,8 @@ func (d *DB) UpsertSite(s Site) (Site, error) {
 			id, name, group_name, host, port, username, auth_type, key_path,
 			default_remote_dir, allow_s2s_ephemeral_key, conservative_move,
 			sftp_copy_full_hash, s2s_password_initiator_id, s2s_password_initiator_ids,
-			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			agent_opt_in, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			group_name = excluded.group_name,
@@ -269,11 +272,12 @@ func (d *DB) UpsertSite(s Site) (Site, error) {
 			sftp_copy_full_hash = excluded.sftp_copy_full_hash,
 			s2s_password_initiator_id = excluded.s2s_password_initiator_id,
 			s2s_password_initiator_ids = excluded.s2s_password_initiator_ids,
+			agent_opt_in = excluded.agent_opt_in,
 			updated_at = excluded.updated_at`,
 		s.ID, s.Name, s.GroupName, s.Host, s.Port, s.Username, string(s.AuthType),
 		s.KeyPath, s.DefaultRemoteDir, boolToInt(s.AllowS2SEphemeralKey),
 		boolToInt(s.ConservativeMove), boolToInt(s.SftpCopyFullHash), s.S2SPasswordInitiatorID,
-		initiatorIDsJSON,
+		initiatorIDsJSON, boolToInt(s.AgentOptIn),
 		s.CreatedAt, s.UpdatedAt,
 	)
 	if err != nil {

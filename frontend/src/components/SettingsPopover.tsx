@@ -1,11 +1,13 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MOTION_EXIT_MS, PresenceFrame, usePresenceState } from '../utils/motion';
 import {
   ArrowLeftRight,
+  Bot,
   Camera,
   Check,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Download,
   ExternalLink,
   FileCode2,
@@ -13,10 +15,12 @@ import {
   Keyboard,
   Languages,
   Minus,
+  OctagonX,
   Palette,
   Plus,
   RefreshCw,
   SlidersHorizontal,
+  Trash2,
   Type,
   X,
   Zap,
@@ -24,9 +28,13 @@ import {
 } from 'lucide-react';
 import { api } from '../api/bridge';
 import type {
+  AgentPathRule,
+  AgentSettings,
+  AgentTier,
   ConflictPolicy,
   EditorCandidate,
   ServerToServerPolicy,
+  Site,
   ThemeName,
   UpdateInfo,
 } from '../types/models';
@@ -41,11 +49,12 @@ const MIB = 1024 * 1024;
 const S2S_PRESETS_MIB = [0, 10, 50, 100] as const;
 const S2S_CONCURRENT_PRESETS = [1, 2, 4, 6, 8] as const;
 
-type SettingsTab = 'appearance' | 'transfer' | 'editor' | 'about';
+type SettingsTab = 'appearance' | 'transfer' | 'editor' | 'agent' | 'about';
 
 interface SettingsPopoverProps {
   open: boolean;
   appVersion: string;
+  sites?: Site[];
   onClose: () => void;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
   theme: ThemeName;
@@ -162,6 +171,7 @@ const ModalKeyTrap: React.FC<{
 export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   open,
   appVersion,
+  sites = [],
   onClose,
   theme,
   onChangeTheme,
@@ -192,6 +202,74 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   const [updateAction, setUpdateAction] = useState<'checking' | 'installing'>();
   const [updateError, setUpdateError] = useState('');
   const [installedVersion, setInstalledVersion] = useState('');
+  const [agentSettings, setAgentSettings] = useState<AgentSettings>({
+    enabled: false,
+    tier: 'read_only',
+    killGeneration: 0,
+    allowLocal: true,
+  });
+  const [pathRules, setPathRules] = useState<AgentPathRule[]>([]);
+  const [newRuleEndpoint, setNewRuleEndpoint] = useState('local');
+  const [newRulePrefix, setNewRulePrefix] = useState('');
+  const [newRuleMask, setNewRuleMask] = useState<'r' | 'rw'>('rw');
+  const [mcpSnippet, setMcpSnippet] = useState('');
+  const [copiedMcp, setCopiedMcp] = useState(false);
+  const [agentNotice, setAgentNotice] = useState('');
+
+  useEffect(() => {
+    if (!open || activeTab !== 'agent') return;
+    setAgentNotice('');
+    void api.getAgentSettings().then(setAgentSettings).catch(() => {});
+    void api.listAgentPathRules('').then(setPathRules).catch(() => {});
+    void api.getMCPConfigSnippet().then(setMcpSnippet).catch(() => {});
+  }, [open, activeTab]);
+
+  const updateAgentSettings = async (next: AgentSettings) => {
+    setAgentNotice('');
+    try {
+      const saved = await api.saveAgentSettings(next);
+      setAgentSettings(saved);
+    } catch (err) {
+      setAgentNotice(String(err));
+    }
+  };
+
+  const handleAddPathRule = async () => {
+    if (!newRulePrefix.trim()) return;
+    setAgentNotice('');
+    try {
+      const saved = await api.saveAgentPathRule({
+        id: '',
+        endpointId: newRuleEndpoint,
+        pathPrefix: newRulePrefix.trim(),
+        opMask: newRuleMask,
+        enabled: true,
+      });
+      setPathRules((prev) => [...prev, saved]);
+      setNewRulePrefix('');
+    } catch (err) {
+      setAgentNotice(String(err));
+    }
+  };
+
+  const handleDeletePathRule = async (id: string) => {
+    try {
+      await api.deleteAgentPathRule(id);
+      setPathRules((prev) => prev.filter((r) => r.id !== id));
+    } catch (err) {
+      setAgentNotice(String(err));
+    }
+  };
+
+  const handleKillSwitch = async () => {
+    try {
+      const next = await api.triggerAgentKillSwitch();
+      setAgentSettings(next);
+      setAgentNotice(t('agentKillDone'));
+    } catch (err) {
+      setAgentNotice(String(err));
+    }
+  };
 
   async function checkForUpdate() {
     setUpdateAction('checking');
@@ -245,6 +323,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
     { id: 'appearance', label: t('settingsTabAppearance'), icon: <Palette className="w-3.5 h-3.5 shrink-0" /> },
     { id: 'transfer', label: t('settingsTabTransfer'), icon: <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" /> },
     { id: 'editor', label: t('settingsTabEditor'), icon: <FileCode2 className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'agent', label: t('settingsTabAgent'), icon: <Bot className="w-3.5 h-3.5 shrink-0" /> },
     {
       id: 'about',
       label: t('settingsTabAbout'),
@@ -775,6 +854,201 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                       />
                     </div>
                   </div>
+                </>
+              )}
+
+              {activeTab === 'agent' && (
+                <>
+                  <div className="inset-group">
+                    <div className="p-4 flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                          {t('agentEnableTitle')}
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                          {t('agentEnableDesc')}
+                        </p>
+                      </div>
+                      <div className="pt-0.5">
+                        <ToggleSwitch
+                          checked={agentSettings.enabled}
+                          onChange={(enabled) => void updateAgentSettings({ ...agentSettings, enabled })}
+                          ariaLabel={t('agentEnableTitle')}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="p-4 space-y-2.5">
+                      <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                        {t('agentTierTitle')}
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            ['read_only', 'agentTierReadOnly'],
+                            ['read_transfer', 'agentTierReadTransfer'],
+                            ['full_approval', 'agentTierFullApproval'],
+                          ] as const
+                        ).map(([tierVal, labelKey]) => {
+                          const active = agentSettings.tier === tierVal;
+                          return (
+                            <button
+                              key={tierVal}
+                              type="button"
+                              onClick={() =>
+                                void updateAgentSettings({ ...agentSettings, tier: tierVal as AgentTier })
+                              }
+                              className={`px-2.5 py-2 rounded-lg border text-[11px] text-left transition-colors ${
+                                active
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium'
+                                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                              }`}
+                            >
+                              {t(labelKey)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                        {t('agentTierDesc')}
+                      </p>
+                    </div>
+
+                    <div className="p-4 flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                          {t('agentAllowLocalTitle')}
+                        </div>
+                        <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                          {t('agentAllowLocalDesc')}
+                        </p>
+                      </div>
+                      <div className="pt-0.5">
+                        <ToggleSwitch
+                          checked={agentSettings.allowLocal}
+                          onChange={(allowLocal) => void updateAgentSettings({ ...agentSettings, allowLocal })}
+                          ariaLabel={t('agentAllowLocalTitle')}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Path Prefix Allowlist */}
+                  <div className="inset-group">
+                    <div className="p-4 space-y-2.5">
+                      <div>
+                        <div className="text-[12px] font-medium text-[var(--text-primary)]">
+                          {t('agentPathRulesTitle')}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          {t('agentPathRulesDesc')}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={newRuleEndpoint}
+                          onChange={(e) => setNewRuleEndpoint(e.target.value)}
+                          className="h-7 px-2 rounded-md bg-[var(--bg-input)] border border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] focus:outline-none"
+                        >
+                          <option value="local">{t('localTabTitle')}</option>
+                          {sites.map((s) => (
+                            <option key={s.id} value={`sftp:${s.id}`}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={newRulePrefix}
+                          onChange={(e) => setNewRulePrefix(e.target.value)}
+                          placeholder="/data/experiments"
+                          className="flex-1 min-w-0 h-7 px-2.5 rounded-md bg-[var(--bg-input)] border border-[var(--border-strong)] font-mono text-[11px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                        <select
+                          value={newRuleMask}
+                          onChange={(e) => setNewRuleMask(e.target.value as 'r' | 'rw')}
+                          className="h-7 px-1.5 rounded-md bg-[var(--bg-input)] border border-[var(--border-strong)] font-mono text-[11px] text-[var(--text-primary)]"
+                        >
+                          <option value="rw">rw</option>
+                          <option value="r">r</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => void handleAddPathRule()}
+                          disabled={!newRulePrefix.trim()}
+                          className="h-7 px-2.5 rounded-md bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)] text-white text-[11px] disabled:opacity-40"
+                        >
+                          {t('agentAddRule')}
+                        </button>
+                      </div>
+
+                      {pathRules.length > 0 && (
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] divide-y divide-[var(--border-subtle)]">
+                          {pathRules.map((rule) => (
+                            <div key={rule.id} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                              <div className="flex items-center gap-2 min-w-0 font-mono">
+                                <span className="text-[var(--text-muted)] shrink-0">{rule.endpointId}</span>
+                                <span className="text-[var(--text-primary)] truncate">{rule.pathPrefix}</span>
+                                <span className="px-1 rounded bg-[var(--bg-elevated)] text-[10px] text-[var(--text-muted)]">
+                                  {rule.opMask}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeletePathRule(rule.id)}
+                                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* MCP Config Snippet + Kill Switch */}
+                    <div className="p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-medium text-[var(--text-primary)]">
+                          {t('agentMcpSnippetTitle')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void api.copyText(mcpSnippet).then(() => {
+                              setCopiedMcp(true);
+                              window.setTimeout(() => setCopiedMcp(false), 1500);
+                            });
+                          }}
+                          className="h-6 px-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] inline-flex items-center gap-1"
+                        >
+                          {copiedMcp ? <Check className="w-3 h-3 text-[var(--status-ok)]" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedMcp ? t('liveViewCopied') : t('agentCopySnippet')}</span>
+                        </button>
+                      </div>
+                      <pre className="p-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[10.5px] text-[var(--text-secondary)] overflow-x-auto select-text m-0">
+                        {mcpSnippet}
+                      </pre>
+                    </div>
+
+                    <div className="p-3.5 flex items-center justify-between gap-3">
+                      <div className="text-[11px] text-[var(--text-muted)]">{t('agentKillDesc')}</div>
+                      <button
+                        type="button"
+                        onClick={() => void handleKillSwitch()}
+                        className="h-7 px-3 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--status-danger)] text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0"
+                      >
+                        <OctagonX className="w-3.5 h-3.5" />
+                        <span>{t('agentKillBtn')}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {agentNotice && (
+                    <div className="px-3 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]">
+                      {agentNotice}
+                    </div>
+                  )}
                 </>
               )}
 

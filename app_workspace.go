@@ -157,10 +157,12 @@ func (a *App) ListWindows() []ipc.WindowInfo {
 }
 
 // handleCustomIPCRPC dispatches authenticated control RPCs received on this window's Unix socket.
-func (a *App) handleCustomIPCRPC(ctx context.Context, method string, payload json.RawMessage, peer ipc.PeerIdentity) (any, string, error) {
+func (a *App) handleCustomIPCRPC(ctx context.Context, method string, payload json.RawMessage, _ ipc.PeerIdentity) (any, string, error) {
 	switch method {
 	case "workspace_get", "workspace_command":
 		return a.handleIPCWorkspaceRPC(ctx, method, payload)
+	case "agent_call", "approval_prompt", "approval_resolve", "agent_kill":
+		return a.handleIPCAgentRPC(ctx, method, payload)
 	default:
 		return nil, "unknown_method", errors.New("unknown custom ipc method: " + method)
 	}

@@ -1,4 +1,9 @@
 import type {
+  AgentActivityStatus,
+  AgentApprovalPrompt,
+  AgentAuditEntry,
+  AgentPathRule,
+  AgentSettings,
   BootstrapInfo,
   CompareRequest,
   CompareSummary,
@@ -95,6 +100,16 @@ interface WailsAppBindings {
   UpdateWorkspaceSnapshot?: (snap: WorkspaceSnapshot) => Promise<WorkspaceSnapshot>;
   AckWorkspaceCommand?: (ack: WorkspaceCommandAck) => Promise<void>;
   ReportWindowFocus?: () => Promise<void>;
+  GetAgentSettings?: () => Promise<AgentSettings>;
+  SaveAgentSettings?: (settings: AgentSettings) => Promise<AgentSettings>;
+  GetAgentStatus?: () => Promise<AgentActivityStatus>;
+  TriggerAgentKillSwitch?: () => Promise<AgentSettings>;
+  ListAgentPathRules?: (endpointID: string) => Promise<AgentPathRule[]>;
+  SaveAgentPathRule?: (rule: AgentPathRule) => Promise<AgentPathRule>;
+  DeleteAgentPathRule?: (id: string) => Promise<void>;
+  ListAgentAudit?: (limit: number) => Promise<AgentAuditEntry[]>;
+  ResolveAgentApproval?: (approvalID: string, decision: string) => Promise<void>;
+  GetMCPConfigSnippet?: () => Promise<string>;
 }
 
 declare global {
@@ -219,6 +234,42 @@ export const api = {
     const b = window.go?.main?.App;
     return b?.ReportWindowFocus ? b.ReportWindowFocus() : Promise.resolve();
   },
+  getAgentSettings: () => {
+    const b = window.go?.main?.App;
+    return b?.GetAgentSettings
+      ? b.GetAgentSettings()
+      : Promise.resolve({ enabled: false, tier: 'read_only' as const, killGeneration: 0, allowLocal: true });
+  },
+  saveAgentSettings: (settings: AgentSettings) => app().SaveAgentSettings!(settings),
+  getAgentStatus: () => {
+    const b = window.go?.main?.App;
+    return b?.GetAgentStatus
+      ? b.GetAgentStatus()
+      : Promise.resolve({
+          enabled: false,
+          tier: 'read_only' as const,
+          killGeneration: 0,
+          activeCalls: 0,
+          pendingApprovals: [],
+        });
+  },
+  triggerAgentKillSwitch: () => app().TriggerAgentKillSwitch!(),
+  listAgentPathRules: (endpointID = '') => {
+    const b = window.go?.main?.App;
+    return b?.ListAgentPathRules ? b.ListAgentPathRules(endpointID) : Promise.resolve([]);
+  },
+  saveAgentPathRule: (rule: AgentPathRule) => app().SaveAgentPathRule!(rule),
+  deleteAgentPathRule: (id: string) => app().DeleteAgentPathRule!(id),
+  listAgentAudit: (limit = 50) => {
+    const b = window.go?.main?.App;
+    return b?.ListAgentAudit ? b.ListAgentAudit(limit) : Promise.resolve([]);
+  },
+  resolveAgentApproval: (approvalID: string, decision: string) =>
+    app().ResolveAgentApproval!(approvalID, decision),
+  getMCPConfigSnippet: () => {
+    const b = window.go?.main?.App;
+    return b?.GetMCPConfigSnippet ? b.GetMCPConfigSnippet() : Promise.resolve('');
+  },
 
   onTransferProgress: (cb: (ev: ProgressEvent) => void): (() => void) => {
     if (!window.runtime?.EventsOn) {
@@ -266,6 +317,22 @@ export const api = {
     }
     return window.runtime.EventsOn('workspace:command', (data: unknown) => {
       cb(data as WorkspaceCommand);
+    });
+  },
+  onAgentStatus: (cb: (status: AgentActivityStatus) => void): (() => void) => {
+    if (!window.runtime?.EventsOn) {
+      return () => {};
+    }
+    return window.runtime.EventsOn('agent:status', (data: unknown) => {
+      cb(data as AgentActivityStatus);
+    });
+  },
+  onAgentApproval: (cb: (prompt: AgentApprovalPrompt) => void): (() => void) => {
+    if (!window.runtime?.EventsOn) {
+      return () => {};
+    }
+    return window.runtime.EventsOn('agent:approval', (data: unknown) => {
+      cb(data as AgentApprovalPrompt);
     });
   },
 };

@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS sites (
 	sftp_copy_full_hash INTEGER NOT NULL DEFAULT 0,
 	s2s_password_initiator_id TEXT NOT NULL DEFAULT '',
 	s2s_password_initiator_ids TEXT NOT NULL DEFAULT '[]',
+	agent_opt_in INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
@@ -128,6 +129,60 @@ CREATE TABLE IF NOT EXISTS transfer_items (
 
 CREATE INDEX IF NOT EXISTS idx_transfer_items_task_id ON transfer_items(task_id);
 CREATE INDEX IF NOT EXISTS idx_transfer_items_state ON transfer_items(state);
+
+CREATE TABLE IF NOT EXISTS agent_settings (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	enabled INTEGER NOT NULL DEFAULT 0,
+	tier TEXT NOT NULL DEFAULT 'read_only',
+	kill_generation INTEGER NOT NULL DEFAULT 0,
+	pinned_window_id TEXT NOT NULL DEFAULT '',
+	allow_local INTEGER NOT NULL DEFAULT 1,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS agent_path_rules (
+	id TEXT PRIMARY KEY,
+	endpoint_id TEXT NOT NULL,
+	path_prefix TEXT NOT NULL,
+	op_mask TEXT NOT NULL DEFAULT 'rw',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_path_rules_endpoint ON agent_path_rules(endpoint_id);
+
+CREATE TABLE IF NOT EXISTS agent_approvals (
+	id TEXT PRIMARY KEY,
+	requester TEXT NOT NULL,
+	tool_name TEXT NOT NULL,
+	target_window_id TEXT NOT NULL,
+	endpoint_id TEXT NOT NULL DEFAULT '',
+	path_summary TEXT NOT NULL DEFAULT '',
+	summary_json TEXT NOT NULL DEFAULT '{}',
+	risk_level TEXT NOT NULL DEFAULT 'medium',
+	status TEXT NOT NULL,
+	decision TEXT NOT NULL DEFAULT '',
+	deadline_at INTEGER NOT NULL,
+	created_at INTEGER NOT NULL,
+	resolved_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_agent_approvals_status ON agent_approvals(status);
+
+CREATE TABLE IF NOT EXISTS agent_audit_log (
+	id TEXT PRIMARY KEY,
+	ts INTEGER NOT NULL,
+	client_name TEXT NOT NULL,
+	tool_name TEXT NOT NULL,
+	endpoint_id TEXT NOT NULL DEFAULT '',
+	path_summary TEXT NOT NULL DEFAULT '',
+	args_hash TEXT NOT NULL DEFAULT '',
+	policy_result TEXT NOT NULL,
+	approval_id TEXT NOT NULL DEFAULT '',
+	outcome TEXT NOT NULL,
+	error_code TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_log_ts ON agent_audit_log(ts DESC);
 `
 	if _, err := d.sql.Exec(schema); err != nil {
 		return fmt.Errorf("migrate sqlite schema: %w", err)
@@ -245,6 +300,16 @@ PRAGMA user_version = 3;
 		}
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit password S2S initiator migration: %w", err)
+		}
+	}
+	if version < 7 {
+		if _, err := d.sql.Exec(`ALTER TABLE sites ADD COLUMN agent_opt_in INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			if !strings.Contains(err.Error(), "duplicate column name") {
+				return fmt.Errorf("migrate sites.agent_opt_in: %w", err)
+			}
+		}
+		if _, err := d.sql.Exec(`PRAGMA user_version = 7;`); err != nil {
+			return fmt.Errorf("set sqlite user_version: %w", err)
 		}
 	}
 	return nil

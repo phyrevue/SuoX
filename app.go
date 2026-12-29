@@ -15,6 +15,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"suox/internal/core/agent"
 	"suox/internal/core/auth"
 	"suox/internal/core/edit"
 	"suox/internal/core/ipc"
@@ -34,6 +35,7 @@ const (
 
 type App struct {
 	ctx          context.Context
+	appDir       string
 	db           *store.DB
 	creds        *auth.CredentialStore
 	pool         *sshpool.Pool
@@ -41,6 +43,7 @@ type App struct {
 	queue        *transfer.Queue
 	ipc          *ipc.Hub
 	wsBridge     *workspace.Bridge
+	agentSvc     *agent.Service
 	s2sProvider  *transfer.PoolS2SProvider
 	editMgr      *edit.Manager
 	updater      *update.Service
@@ -162,6 +165,7 @@ func (a *App) startup(ctx context.Context) {
 
 func (a *App) startupWithStorage(ctx context.Context, appDir, dbPath string) {
 	a.ctx = ctx
+	a.appDir = appDir
 	_ = os.MkdirAll(appDir, 0o700)
 
 	db, err := store.Open(dbPath)
@@ -184,6 +188,7 @@ func (a *App) startupWithStorage(ctx context.Context, appDir, dbPath string) {
 	a.wsBridge = workspace.NewBridge("", func(eventName string, payload any) {
 		a.emitEvent(eventName, payload)
 	})
+	a.agentSvc = agent.NewService(&appAgentHost{app: a})
 
 	if hub, err := ipc.Start(appDir, ipc.Handlers{
 		RunningTasks: a.queue.RunningSnapshots,
@@ -285,6 +290,9 @@ func (a *App) shutdown(ctx context.Context) {
 	})
 	if a.editMgr != nil {
 		a.editMgr.CloseAll()
+	}
+	if a.agentSvc != nil {
+		a.agentSvc.Approvals().KillAll(1 << 62)
 	}
 	var doneChans []chan struct{}
 	if a.queue != nil {

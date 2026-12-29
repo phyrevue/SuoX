@@ -15,6 +15,7 @@ export interface Site {
   s2sPasswordInitiatorIds?: string[];
   conservativeMove: boolean;
   sftpCopyFullHash: boolean;
+  agentOptIn?: boolean;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -347,4 +348,63 @@ export interface WorkspaceCommandAck {
   snapshot?: WorkspaceSnapshot;
   errorCode?: string;
   error?: string;
+}
+
+export type AgentTier = 'read_only' | 'read_transfer' | 'full_approval';
+
+export interface AgentSettings {
+  enabled: boolean;
+  tier: AgentTier;
+  killGeneration: number;
+  pinnedWindowId?: string;
+  allowLocal: boolean;
+  updatedAt?: number;
+}
+
+export interface AgentPathRule {
+  id: string;
+  endpointId: string;
+  pathPrefix: string;
+  opMask: 'r' | 'rw';
+  enabled: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface AgentApprovalPrompt {
+  id: string;
+  requester: string;
+  toolName: string;
+  targetWindowId: string;
+  endpointId: string;
+  pathSummary: string;
+  riskLevel: string;
+  details?: Record<string, unknown>;
+  deadlineUnix: number;
+}
+
+export interface AgentActivityStatus {
+  enabled: boolean;
+  tier: AgentTier;
+  killGeneration: number;
+  activeCalls: number;
+  lastClient?: string;
+  lastTool?: string;
+  lastActivityUnix?: number;
+  pendingApprovals: AgentApprovalPrompt[];
+}
+
+export interface AgentAuditEntry {
+  id: string;
+  ts: number;
+  clientName: string;
+  toolName: string;
+  endpointId: string;
+  pathSummary: string;
+  argsHash: string;
+  policyResult: string;
+  approvalId?: string;
+  outcome: string;
+  errorCode?: string;
+  durationMs: number;
 }

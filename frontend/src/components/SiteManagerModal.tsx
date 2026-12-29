@@ -40,6 +40,7 @@ const emptySite = (): Site => ({
   s2sPasswordInitiatorIds: [],
   conservativeMove: false,
   sftpCopyFullHash: false,
+  agentOptIn: false,
 });
 
 const fieldInputCls =
@@ -455,6 +456,23 @@ export const SiteManagerModal: React.FC<SiteManagerModalProps> = ({
                     <span className="block text-xs leading-4 text-[var(--text-primary)]">{t('smSftpCopyFullHash')}</span>
                     <span className="block text-[11px] leading-relaxed text-[var(--text-muted)] mt-0.5">
                       {t('smSftpCopyFullHashDesc')}
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 px-3.5 py-2.5 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer">
+                  <span className="h-4 flex items-center shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={!!editing.agentOptIn}
+                      onChange={(e) => setEditing({ ...editing, agentOptIn: e.target.checked })}
+                      className="w-3.5 h-3.5 rounded accent-[var(--accent-solid)] cursor-pointer"
+                    />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-xs leading-4 text-[var(--text-primary)]">{t('smAllowAgent')}</span>
+                    <span className="block text-[11px] leading-relaxed text-[var(--text-muted)] mt-0.5">
+                      {t('smAllowAgentDesc')}
                     </span>
                   </span>
                 </label>

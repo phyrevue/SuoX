@@ -1,0 +1,267 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"suox/internal/core/ipc"
+	"suox/internal/core/store"
+	syncdiff "suox/internal/core/sync"
+	"suox/internal/core/transfer"
+	"suox/internal/core/vfs"
+	"suox/internal/core/workspace"
+)
+
+type fakeHost struct {
+	db              *store.DB
+	localFS         *vfs.LocalFS
+	presentApproval func(ctx context.Context, targetWindowID string, prompt ApprovalPrompt) error
+	canceledTasks   []string
+}
+
+func (f *fakeHost) DB() *store.DB { return f.db }
+func (f *fakeHost) ResolveEndpoint(_ context.Context, endpointID string) (transfer.EndpointInfo, error) {
+	if endpointID == "local" || endpointID == "" {
+		return transfer.EndpointInfo{FS: f.localFS}, nil
+	}
+	return transfer.EndpointInfo{}, errors.New("not connected")
+}
+func (f *fakeHost) IsSiteConnected(string) bool { return false }
+func (f *fakeHost) ConnectSite(context.Context, string) (string, string, bool, error) {
+	return "", "", false, errors.New("unused")
+}
+func (f *fakeHost) DisconnectSite(string) {}
+func (f *fakeHost) ListWindows() []ipc.WindowInfo {
+	return []ipc.WindowInfo{{WindowID: "win-1", IsOwner: true, FocusOrder: 1}}
+}
+func (f *fakeHost) ResolveTargetWindow(req, _ string) (ipc.WindowInfo, error) {
+	if req != "" && req != "win-1" {
+		return ipc.WindowInfo{}, errors.New("missing window")
+	}
+	return ipc.WindowInfo{WindowID: "win-1", IsOwner: true, FocusOrder: 1}, nil
+}
+func (f *fakeHost) GetWorkspaceState(context.Context, string, string) (workspace.Snapshot, string, error) {
+	return workspace.Snapshot{Revision: 1, WindowID: "win-1", ActiveSide: "left"}, "", nil
+}
+func (f *fakeHost) ExecuteWorkspaceCommand(context.Context, string, string, workspace.Command) (workspace.CommandAck, string, error) {
+	return workspace.CommandAck{OK: true, Revision: 2}, "", nil
+}
+func (f *fakeHost) EnqueueTransfer(context.Context, transfer.EnqueueRequest) (store.TransferTask, error) {
+	return store.TransferTask{ID: "task-1", State: store.StatePending}, nil
+}
+func (f *fakeHost) ListTasks() ([]store.TransferTask, error) { return nil, nil }
+func (f *fakeHost) GetTask(id string) (store.TransferTask, []store.TransferItem, error) {
+	return store.TransferTask{ID: id, State: store.StateDone}, nil, nil
+}
+func (f *fakeHost) PauseTask(string) error  { return nil }
+func (f *fakeHost) ResumeTask(string) error { return nil }
+func (f *fakeHost) CancelTask(id string) error {
+	f.canceledTasks = append(f.canceledTasks, id)
+	return nil
+}
+func (f *fakeHost) PredictTransferRoute(string, string) transfer.S2SRouteDecision {
+	return transfer.S2SRouteDecision{RouteMode: store.RouteLocal}
+}
+func (f *fakeHost) CompareDirectories(context.Context, syncdiff.CompareRequest) (syncdiff.CompareSummary, error) {
+	return syncdiff.CompareSummary{}, nil
+}
+func (f *fakeHost) ExecuteSyncPlan(context.Context, string, string, string, string, syncdiff.SyncDirection, []syncdiff.DiffEntry) ([]store.TransferTask, error) {
+	return nil, nil
+}
+func (f *fakeHost) CompressEntries(context.Context, string, string, []string, string, string) (string, error) {
+	return "", nil
+}
+func (f *fakeHost) ExtractArchive(context.Context, string, string, bool) (string, error) {
+	return "", nil
+}
+func (f *fakeHost) PresentApproval(ctx context.Context, win string, prompt ApprovalPrompt) error {
+	if f.presentApproval != nil {
+		return f.presentApproval(ctx, win, prompt)
+	}
+	return nil
+}
+func (f *fakeHost) OnActivityChanged(ActivityStatus) {}
+
+// noAtomicReplaceFS wraps LocalFS to simulate an SFTP server lacking posix-rename@openssh.com.
+type noAtomicReplaceFS struct {
+	*vfs.LocalFS
+}
+
+func (n *noAtomicReplaceFS) Kind() vfs.EndpointKind { return vfs.EndpointSFTP }
+func (n *noAtomicReplaceFS) AtomicReplace(context.Context, string, string) error {
+	return vfs.ErrUnsupported
+}
+
+func TestPathAllowlistAndSymlinkEscapeDefense(t *testing.T) {
+	base := t.TempDir()
+	allowed := filepath.Join(base, "allowed")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(allowed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(allowed, "escape")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	fs := vfs.NewLocalFS()
+	rules := []store.AgentPathRule{
+		{ID: "r1", EndpointID: "local", PathPrefix: allowed, OpMask: "rw", Enabled: true},
+	}
+
+	// Normal path inside allowed succeeds.
+	okPath, err := ValidatePath(context.Background(), fs, "local", filepath.Join(allowed, "report.md"), true, rules)
+	if err != nil || okPath != filepath.Join(allowed, "report.md") {
+		t.Fatalf("expected allowed path to pass, got %q err=%v", okPath, err)
+	}
+
+	// Traversal rejected.
+	if _, err := ValidatePath(context.Background(), fs, "local", allowed+"/../outside/secret.txt", false, rules); err == nil || err.Code != CodePathOutOfScope {
+		t.Fatalf("expected traversal to fail with path_out_of_scope, got %v", err)
+	}
+
+	// Symlink escape on read rejected by allowlist.
+	if _, err := ValidatePath(context.Background(), fs, "local", filepath.Join(escapeLink, "secret.txt"), false, rules); err == nil || err.Code != CodePathOutOfScope {
+		t.Fatalf("expected symlink escape read to fail with path_out_of_scope, got %v", err)
+	}
+
+	// Symlink ancestor on write rejected explicitly with symlink_denied.
+	if _, err := ValidatePath(context.Background(), fs, "local", filepath.Join(escapeLink, "pwn.txt"), true, rules); err == nil || err.Code != CodeSymlinkDenied {
+		t.Fatalf("expected symlink write to fail with symlink_denied, got %v", err)
+	}
+
+	// Sensitive .ssh path always blocked even without rules.
+	if _, err := ValidatePath(context.Background(), fs, "local", "/home/test/.ssh/id_ed25519", false, nil); err == nil || err.Code != CodePathOutOfScope {
+		t.Fatalf("expected .ssh path to be blocked, got %v", err)
+	}
+}
+
+func TestAtomicWriteFileOptimisticConcurrencyAndUnsupportedAtomicReplace(t *testing.T) {
+	dir := t.TempDir()
+	fs := vfs.NewLocalFS()
+	target := filepath.Join(dir, "notes.md")
+
+	// Create-only succeeds when absent.
+	res1, err := AtomicWriteFile(context.Background(), fs, target, []byte("v1\n"), "none")
+	if err != nil || !res1.Created || res1.Revision == "" {
+		t.Fatalf("expected create-only write to succeed: %+v err=%v", res1, err)
+	}
+
+	// Duplicate create-only returns conflict.
+	if _, err := AtomicWriteFile(context.Background(), fs, target, []byte("v2\n"), "none"); err == nil {
+		t.Fatal("expected duplicate create-only to fail with conflict")
+	}
+
+	// Stale revision fails with conflict.
+	if _, err := AtomicWriteFile(context.Background(), fs, target, []byte("v2\n"), "1:1:deadbeef"); err == nil {
+		t.Fatal("expected stale revision to fail with conflict")
+	}
+
+	// Matching revision overwrites atomically.
+	res2, err := AtomicWriteFile(context.Background(), fs, target, []byte("v2-updated\n"), res1.Revision)
+	if err != nil || res2.Created || res2.Revision == res1.Revision {
+		t.Fatalf("expected atomic overwrite to succeed: %+v err=%v", res2, err)
+	}
+
+	// SFTP server lacking AtomicReplace preserves original file and returns atomic_replace_unsupported.
+	fakeRemote := &noAtomicReplaceFS{LocalFS: fs}
+	_, err = AtomicWriteFile(context.Background(), fakeRemote, target, []byte("v3-should-not-replace\n"), res2.Revision)
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Code != CodeAtomicReplaceUnsupported {
+		t.Fatalf("expected atomic_replace_unsupported, got %v", err)
+	}
+	got, _ := os.ReadFile(target)
+	if string(got) != "v2-updated\n" {
+		t.Fatalf("original file must remain untouched on ErrUnsupported, got %q", string(got))
+	}
+}
+
+func TestServicePolicyApprovalsKillSwitchAndAudit(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "suox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	workDir := t.TempDir()
+	victim := filepath.Join(workDir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	host := &fakeHost{db: db, localFS: vfs.NewLocalFS()}
+	svc := NewService(host)
+	svc.Approvals().SetTimeout(2 * time.Second)
+
+	// 1. Disabled by default.
+	resp := svc.Call(context.Background(), ToolCallRequest{
+		ClientName: "codex",
+		Tool:       "list_dir",
+		Args:       json.RawMessage(`{"endpoint_id":"local","path":"` + workDir + `"}`),
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != CodeAgentDisabled {
+		t.Fatalf("expected agent_disabled by default, got %+v", resp)
+	}
+
+	// 2. Enable full_approval and test approval deny -> file stays intact.
+	_, _ = db.SaveAgentSettings(store.AgentSettings{
+		Enabled:    true,
+		Tier:       store.AgentTierFullApproval,
+		AllowLocal: true,
+	})
+	host.presentApproval = func(_ context.Context, _ string, prompt ApprovalPrompt) error {
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			svc.ResolveApproval(prompt.ID, DecisionDeny)
+		}()
+		return nil
+	}
+	denyResp := svc.Call(context.Background(), ToolCallRequest{
+		ClientName: "codex",
+		Tool:       "remove",
+		Args:       json.RawMessage(`{"endpoint_id":"local","path":"` + victim + `","recursive":false}`),
+	})
+	if denyResp.OK || denyResp.Error == nil || denyResp.Error.Code != CodeApprovalDenied {
+		t.Fatalf("expected approval_denied, got %+v", denyResp)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("denied remove must not delete file: %v", err)
+	}
+
+	// 3. Kill Switch cancels pending approval and disables Agent atomically.
+	promptStarted := make(chan struct{})
+	host.presentApproval = func(_ context.Context, _ string, _ ApprovalPrompt) error {
+		close(promptStarted)
+		return nil
+	}
+	done := make(chan ToolCallResponse, 1)
+	go func() {
+		done <- svc.Call(context.Background(), ToolCallRequest{
+			ClientName: "codex",
+			Tool:       "remove",
+			Args:       json.RawMessage(`{"endpoint_id":"local","path":"` + victim + `","recursive":false}`),
+		})
+	}()
+	<-promptStarted
+	if _, err := svc.TriggerKillSwitch(); err != nil {
+		t.Fatalf("TriggerKillSwitch: %v", err)
+	}
+	killResp := <-done
+	if killResp.OK || killResp.Error == nil || killResp.Error.Code != CodeKilled {
+		t.Fatalf("expected killed error after kill switch, got %+v", killResp)
+	}
+
+	// Verify audit trail recorded all calls.
+	audit, err := db.ListAgentAudit(10)
+	if err != nil || len(audit) < 3 {
+		t.Fatalf("expected >=3 audit log entries, got %d err=%v", len(audit), err)
+	}
+}

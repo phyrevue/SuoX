@@ -24,6 +24,8 @@ import {
   isValidWorkspaceCommand,
 } from './state/workspaceStore';
 import type {
+  AgentActivityStatus,
+  AgentApprovalPrompt,
   ConflictPolicy,
   EditSessionInfo,
   EditorCandidate,
@@ -53,6 +55,7 @@ import { OpenWithDialog } from './components/OpenWithDialog';
 import { LiveViewModal } from './components/LiveViewModal';
 import { BrandLogo } from './components/BrandLogo';
 import { SitesSidebar } from './components/SitesSidebar';
+import { AgentApprovalDialog } from './components/AgentApprovalDialog';
 import {
   CommandPalette,
   CompressDialog,
@@ -168,6 +171,14 @@ export const App: React.FC = () => {
   });
 
   const [editSessions, setEditSessions] = useState<EditSessionInfo[]>([]);
+  const [agentStatus, setAgentStatus] = useState<AgentActivityStatus>({
+    enabled: false,
+    tier: 'read_only',
+    killGeneration: 0,
+    activeCalls: 0,
+    pendingApprovals: [],
+  });
+  const [approvalQueue, setApprovalQueue] = useState<AgentApprovalPrompt[]>([]);
   const [vaultPrompt, setVaultPrompt] = useState<{ hasFile: boolean } | null>(null);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<{
     error: HostKeyError;
@@ -1401,6 +1412,33 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    void api.getAgentStatus().then((st) => {
+      setAgentStatus(st);
+      if (st.pendingApprovals?.length) {
+        setApprovalQueue(st.pendingApprovals);
+      }
+    }).catch(() => {});
+    const offStatus = api.onAgentStatus((st) => {
+      setAgentStatus(st);
+      setApprovalQueue((prev) => {
+        const liveIds = new Set((st.pendingApprovals ?? []).map((p) => p.id));
+        const kept = prev.filter((p) => liveIds.has(p.id));
+        for (const p of st.pendingApprovals ?? []) {
+          if (!kept.some((x) => x.id === p.id)) kept.push(p);
+        }
+        return kept;
+      });
+    });
+    const offApproval = api.onAgentApproval((prompt) => {
+      setApprovalQueue((prev) => (prev.some((x) => x.id === prompt.id) ? prev : [...prev, prompt]));
+    });
+    return () => {
+      offStatus();
+      offApproval();
+    };
+  }, []);
+
+  useEffect(() => {
     return api.onWorkspaceCommand((rawCmd) => {
       if (!isValidWorkspaceCommand(rawCmd)) return;
       const deduper = wsDeduperRef.current!;
@@ -1691,6 +1729,33 @@ export const App: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1 text-xs shrink-0">
+          {(agentStatus.enabled || agentStatus.activeCalls > 0) && (
+            <div className="h-7 flex items-center gap-1.5 px-2 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] mr-1">
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{
+                  backgroundColor:
+                    agentStatus.activeCalls > 0 ? 'var(--accent)' : 'var(--status-ok)',
+                }}
+              />
+              <span className="text-[11px]">
+                {agentStatus.lastClient ? `Agent · ${agentStatus.lastClient}` : 'Agent'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void api.triggerAgentKillSwitch().then(() => {
+                    showToast(t('agentKillDone'));
+                  });
+                }}
+                className="pl-1.5 ml-0.5 border-l border-[var(--border-subtle)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                title={t('agentKillDesc')}
+              >
+                {t('agentKillShort')}
+              </button>
+            </div>
+          )}
+
           {editSessions.length > 0 && (
             <div className="h-7 flex items-center gap-1.5 px-2 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] mr-1">
               <FileCode2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -1759,6 +1824,7 @@ export const App: React.FC = () => {
       <SettingsPopover
         open={showSettings}
         appVersion={appVersion}
+        sites={sites}
         onClose={() => setShowSettings(false)}
         anchorRef={settingsBtnRef}
         theme={theme}
@@ -2152,6 +2218,18 @@ export const App: React.FC = () => {
               await api.unlockVault(pwd);
               setVaultPrompt(null);
               showToast(t('toastVaultUnlocked'));
+            }}
+          />
+        )}
+      </Presence>
+
+      <Presence>
+        {approvalQueue.length > 0 && (
+          <AgentApprovalDialog
+            prompt={approvalQueue[0]}
+            onResolve={(approvalId, decision) => {
+              setApprovalQueue((prev) => prev.filter((p) => p.id !== approvalId));
+              void api.resolveAgentApproval(approvalId, decision);
             }}
           />
         )}
